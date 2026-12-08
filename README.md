@@ -3,7 +3,7 @@
 LotCAD is a cross-platform 3D CAD application built on a custom Vulkan rendering engine —
 modeling, B-Rep features, drawing views, assemblies and SubD, with an AutoCAD-style command line.
 
-> **0.1.0 Beta** — an early preview. Expect rough edges; please report problems through GitHub Issues.
+> **0.1.2 Beta** — an early preview. Expect rough edges; please report problems through GitHub Issues.
 
 ## Download
 
@@ -11,9 +11,9 @@ Get the installer for your system from **[Releases](https://github.com/lotcad/lo
 
 | System | File | Requirements |
 |---|---|---|
-| macOS | `LotCAD-0.1.0-arm64.dmg` | Apple Silicon (M1 or later), macOS 14 or later |
-| Linux | `LotCAD-0.1.0-x86_64.AppImage` | x86-64, **Ubuntu 24.04 or later** (or another distro with glibc 2.38+, e.g. Fedora 39+, Debian 13), Vulkan GPU driver |
-| Windows | `LotCAD-0.1.0-x64-setup.exe` | 64-bit Windows 10 or 11, Vulkan GPU driver |
+| macOS | `LotCAD-0.1.2-arm64.dmg` | Apple Silicon (M1 or later), macOS 14 or later |
+| Linux | `LotCAD-0.1.2-x86_64.AppImage` | x86-64, **Ubuntu 24.04 or later** (or another distro with glibc 2.38+, e.g. Fedora 39+, Debian 13), Vulkan GPU driver |
+| Windows | `LotCAD-0.1.2-x64-setup.exe` | 64-bit Windows 10 or 11, Vulkan GPU driver |
 
 Every file has a matching `.sha256` next to it so you can check the download.
 
@@ -26,13 +26,13 @@ Every file has a matching `.sha256` next to it so you can check the download.
    (or System Settings → Privacy & Security → **Open Anyway**).
 
 ### Windows
-1. Run `LotCAD-0.1.0-x64-setup.exe` and follow the installer (Start menu shortcut and uninstaller included).
+1. Run `LotCAD-0.1.2-x64-setup.exe` and follow the installer (Start menu shortcut and uninstaller included).
 2. The beta is not code-signed, so Windows SmartScreen may warn once: **More info** → **Run anyway**.
 
 ### Linux (AppImage)
 ```bash
-chmod +x LotCAD-0.1.0-x86_64.AppImage
-./LotCAD-0.1.0-x86_64.AppImage
+chmod +x LotCAD-0.1.2-x86_64.AppImage
+./LotCAD-0.1.2-x86_64.AppImage
 ```
 - No installation and no root needed — the AppImage is the whole app. Move it anywhere (e.g. `~/Applications`).
 - Ubuntu 22.04 and older are **not** supported by this build (it fails with `GLIBC_2.38 not found`).
@@ -40,9 +40,9 @@ chmod +x LotCAD-0.1.0-x86_64.AppImage
 
 ### Check the download (optional)
 ```bash
-sha256sum -c LotCAD-0.1.0-x86_64.AppImage.sha256     # Linux
-shasum -a 256 -c LotCAD-0.1.0-arm64.dmg.sha256        # macOS
-# Windows (PowerShell): Get-FileHash LotCAD-0.1.0-x64-setup.exe  — compare with the .sha256 file
+sha256sum -c LotCAD-0.1.2-x86_64.AppImage.sha256     # Linux
+shasum -a 256 -c LotCAD-0.1.2-arm64.dmg.sha256        # macOS
+# Windows (PowerShell): Get-FileHash LotCAD-0.1.2-x64-setup.exe  — compare with the .sha256 file
 ```
 
 ## First launch
@@ -90,4 +90,4 @@ Their notices are shipped with the app (`THIRD_PARTY_NOTICES.txt`).
 - **리눅스:** `chmod +x` 후 실행 — 설치·관리자 권한 필요 없음. 우분투 22.04 이하는 이 빌드로는 실행되지 않습니다.
 - **첫 실행:** 빈 장면, 시스템 언어(한국어/영어), 예제 3개가 **문서/LotCAD Examples** 에 복사 — **파일 → 예제 열기…**. 명령은 아래 명령행에 이름을 치고 Enter(`box`, `circle`, `extrude` …).
 - **설정 위치:** macOS `~/Library/Application Support/LotCAD` · 리눅스 `~/.config/lotcad` · Windows `%APPDATA%\LotCAD` — 지우려면 앱과 이 폴더를 삭제.
-- **베타:** 0.1.0 Beta 는 미리보기판입니다. 문제는 GitHub Issues 로 알려 주세요.
+- **베타:** 0.1.2 Beta 는 미리보기판입니다. 문제는 GitHub Issues 로 알려 주세요.
