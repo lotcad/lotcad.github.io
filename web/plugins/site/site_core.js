@@ -877,7 +877,7 @@ export function anchorOfParcel(p) {
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 export function defaultSettings() {
     return { wTarget: 35, wComp: 20, wNear: 20, wScale: 15, ratePublic: 0.38, rateCorp: 0.30, targetRate: 0.30, joinRate: 0.02, residentRate: 1.0,
-             concept: '필라테스인데 방 2개를 만들어 피부관리 기기를 두고, 쉬는 공간도 같이', industry: '', useClaude: true, moveOnPick: true, ringWidth: 1.0,
+             concept: '필라테스인데 방 2개를 만들어 피부관리 기기를 두고, 쉬는 공간도 같이', industry: '', useClaude: true, moveOnPick: true, ringWidth: 1.0, groundView: 0, contours: true,
              audience: { sex: 2, ageMin: 25, ageMax: 49 } };
 }
 export function settingsFromJson(v) {
@@ -898,6 +898,8 @@ export function settingsFromJson(v) {
     if (typeof v.useClaude === 'boolean') s.useClaude = v.useClaude;
     if (typeof v.moveOnPick === 'boolean') s.moveOnPick = v.moveOnPick;
     s.ringWidth = clamp(num('ringWidth', s.ringWidth), 0, 3);
+    s.groundView = clamp(Math.trunc(num('groundView', s.groundView)), 0, 2);
+    if (typeof v.contours === 'boolean') s.contours = v.contours;
     s.audience.sex = clamp(Math.trunc(num('audienceSex', s.audience.sex)), 0, 2);
     s.audience.ageMin = clamp(Math.trunc(num('audienceAgeMin', s.audience.ageMin)), 0, 100);
     s.audience.ageMax = clamp(Math.trunc(num('audienceAgeMax', s.audience.ageMax)), s.audience.ageMin, 110);
@@ -906,7 +908,7 @@ export function settingsFromJson(v) {
 export function settingsToJson(s) {
     return { wTarget: s.wTarget, wComp: s.wComp, wNear: s.wNear, wScale: s.wScale, ratePublic: s.ratePublic, rateCorp: s.rateCorp, targetRate: s.targetRate,
              joinRate: s.joinRate, residentRate: s.residentRate, concept: s.concept, industry: s.industry, useClaude: s.useClaude, moveOnPick: s.moveOnPick,
-             ringWidth: s.ringWidth, audienceSex: s.audience.sex, audienceAgeMin: s.audience.ageMin, audienceAgeMax: s.audience.ageMax };
+             ringWidth: s.ringWidth, groundView: s.groundView, contours: s.contours, audienceSex: s.audience.sex, audienceAgeMin: s.audience.ageMin, audienceAgeMax: s.audience.ageMax };
 }
 export function audienceText(a) { return (a.sex === 1 ? '남성' : a.sex === 2 ? '여성' : '남녀') + ' ' + a.ageMin + '~' + a.ageMax + '세'; }
 const rateFor = (s, kind) => (kind === '공공' ? s.ratePublic : kind === '대기업' ? s.rateCorp : s.targetRate);

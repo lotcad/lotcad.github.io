@@ -720,6 +720,23 @@ async function placeInterior(c, b, fp, floor) {
             const plate = g.boxes.every(bx => bx.cat === 'floor' && bx.label === '사용 가능 영역');
             if (id >= 0) api.setTag(id, 'sitemark', plate ? { letter: c.letter, kind: 'interior', floor, cv, plate: true } : { letter: c.letter, kind: 'interior', floor, cv });
         }
+        const pl = fp.boxes.find(bx => bx.cat === 'floor' && bx.label === '사용 가능 영역');
+        let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+        for (const bx of fp.boxes) {
+            if (bx.cat === 'text' || bx === pl || (bx.cat === 'floor' && bx.label === '사용 가능 영역')) continue;
+            u0 = Math.min(u0, bx.u - bx.w / 2); u1 = Math.max(u1, bx.u + bx.w / 2);
+            v0 = Math.min(v0, bx.v - bx.d / 2); v1 = Math.max(v1, bx.v + bx.d / 2);
+        }
+        if (pl && Number.isFinite(u0)) {
+            const d = toXY([[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(([u, v]) => IL.toFile(fp, u, v)));
+            if (d) {
+                const zb = z0 + (pl.z0 || 0) - 0.01, zt = zb + 0.015, P = [];
+                for (const z of [zb, zt]) for (let k = 0; k < 4; ++k) P.push(d[2 * k], d[2 * k + 1], z);
+                const id = api.createMesh({ positions: P, indices: [0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7, 4, 5, 6, 4, 6, 7, 0, 3, 2, 0, 2, 1],
+                                           color: [pl.color.r, pl.color.g, pl.color.b] });
+                if (id >= 0) api.setTag(id, 'sitemark', { letter: c.letter, kind: 'interior', floor, cv, zone: true });
+            }
+        }
     });
     // 그 건물은 반투명 (장면에 있으면)
     if (ids.length) api.actions([{ type: 'edit_selected', op: 'set', ids, key: 'opacity', value: 0.3 }, { type: 'edit_selected', op: 'deselect' }]);
@@ -1018,7 +1035,7 @@ async function groundSampler(cx, cy, r) {
         }
         return w > 1e-9 ? sum / w : lowest;
     };
-    return { at: (x, y) => { const [lo, la] = S.to4326(x, y); return atLL(lo, la); }, atLL, lowest };
+    return { at: (x, y) => { const [lo, la] = S.to4326(x, y); return atLL(lo, la); }, atLL, lowest, grid: g };
 }
 // 구 메시 (중심 c, 반지름 r) - 데스크탑 CAD_CreateSphere
 function sphereMesh(r, seg = 16, ring = 10) {
@@ -1035,6 +1052,261 @@ function sphereMesh(r, seg = 16, ring = 10) {
     return { positions: P, indices: I, smooth: 60 };
 }
 let mapSig = '';
+// 땅 보기 (데스크탑 지형 색 · 등고선) - 한 가지 색 = 엔진 땅(도면층 '땅 높이'), 높이별 색 · 경사 = 같은 땅 높이 격자로 만든 색 메시(색마다 하나),
+// 등고선 = 마칭 스퀘어 선 + 다섯 번째마다 높이 숫자. 모두 만들어 두고 도면층을 켜고 꺼서 고른다
+const GROUND_BAND = '땅 높이 — 높이별 색', GROUND_SLOPE = '땅 높이 — 경사', GROUND_CONTOUR = '등고선';
+const niceStep = raw => { for (const c of [5, 10, 20, 25, 50, 100, 200]) if (raw <= c) return c; return 500; };
+function buildGroundViews(gs, area, D, txt) {
+    const g = gs.grid;
+    if (!g || !api.geo.toDrawingMany) return null;
+    const R = g.rows, C = g.cols;
+    const [clon, clat] = S.to4326(area.cx, area.cy);
+    const dLat = area.r / 111320, dLon = area.r / (111320 * Math.cos(clat * Math.PI / 180));
+    const r0 = Math.max(0, Math.floor((g.north - (clat + dLat)) / g.stepLat) - 1), r1 = Math.min(R - 1, Math.ceil((g.north - (clat - dLat)) / g.stepLat) + 1);
+    const c0 = Math.max(0, Math.floor((clon - dLon - g.west) / g.stepLon) - 1), c1 = Math.min(C - 1, Math.ceil((clon + dLon - g.west) / g.stepLon) + 1);
+    const nx = c1 - c0 + 1, ny = r1 - r0 + 1;
+    if (nx < 3 || ny < 3) return null;
+    // (i, j): i = 동쪽으로, j = 북쪽으로 (위에서 보면 반시계 삼각형)
+    const flat = new Array(2 * nx * ny), h = new Float64Array(nx * ny);
+    for (let j = 0; j < ny; ++j) {
+        const row = r1 - j, lat = g.north - row * g.stepLat;
+        for (let i = 0; i < nx; ++i) {
+            const col = c0 + i, k = j * nx + i, v = g.heights[row * C + col];
+            flat[2 * k] = g.west + col * g.stepLon; flat[2 * k + 1] = lat;
+            h[k] = Number.isFinite(v) ? v : gs.lowest;
+        }
+    }
+    const xy = api.geo.toDrawingMany(flat);
+    if (!xy || xy.length < 2 * nx * ny) return null;
+    const X = (i, j) => xy[2 * (j * nx + i)], Y = (i, j) => xy[2 * (j * nx + i) + 1];
+    const Hc = (i, j) => h[Math.min(ny - 1, Math.max(0, j)) * nx + Math.min(nx - 1, Math.max(0, i))];
+    const [ox, oy] = D(area.cx, area.cy);
+    const inside = new Uint8Array(nx * ny);   // 칸 (i, j) 가운데가 지도 원 안
+    let lo = Infinity, hi = -Infinity;
+    for (let j = 0; j + 1 < ny; ++j)
+        for (let i = 0; i + 1 < nx; ++i) {
+            const mx = (X(i, j) + X(i + 1, j + 1)) / 2 - ox, my = (Y(i, j) + Y(i + 1, j + 1)) / 2 - oy;
+            if (mx * mx + my * my > area.r * area.r) continue;
+            inside[j * nx + i] = 1;
+            const m = (Hc(i, j) + Hc(i + 1, j) + Hc(i, j + 1) + Hc(i + 1, j + 1)) / 4;
+            lo = Math.min(lo, m); hi = Math.max(hi, m);
+        }
+    if (!Number.isFinite(lo)) return null;
+    const midJ = ny >> 1, midI = nx >> 1;
+    const stepX = Math.hypot(X(1, midJ) - X(0, midJ), Y(1, midJ) - Y(0, midJ)) || 30, stepY = Math.hypot(X(midI, 1) - X(midI, 0), Y(midI, 1) - Y(midI, 0)) || 30;
+    const made = { band: [], slope: [], contour: [] };
+    // 고른 칸만 메시 하나로 (쓰는 점만 새로 번호)
+    const cellsMesh = (keep, col, kind) => {
+        const remap = new Int32Array(nx * ny).fill(-1), P = [], I = [];
+        const use = k => { if (remap[k] < 0) { remap[k] = P.length / 3; P.push(xy[2 * k], xy[2 * k + 1], h[k]); } return remap[k]; };
+        for (let j = 0; j + 1 < ny; ++j)
+            for (let i = 0; i + 1 < nx; ++i) {
+                if (!inside[j * nx + i] || !keep(i, j)) continue;
+                const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+                I.push(use(a), use(b), use(d), use(a), use(d), use(c));
+            }
+        if (!I.length) return;
+        const id = api.createMesh({ positions: P, indices: I, color: col, smooth: 60 });
+        if (id < 0) return;
+        api.setTag(id, 'map', { letter: '', ground: kind });
+        made[kind].push(id);
+    };
+    // 높이별 색 - 보기 좋은 간격(5 · 10 · 20 · 25 · 50 · 100 m)으로 6 ~ 9 띠, 낮은 초록 → 노랑 → 갈색 → 밝은 회갈색
+    const band = niceStep(Math.max(1, (hi - lo) / 7));
+    const b0 = Math.floor(lo / band), b1 = Math.floor(hi / band);
+    const PAL = [[0.16, 0.33, 0.20], [0.36, 0.45, 0.22], [0.55, 0.50, 0.26], [0.52, 0.38, 0.24], [0.62, 0.58, 0.54]];
+    const cellBand = (i, j) => Math.floor((Hc(i, j) + Hc(i + 1, j) + Hc(i, j + 1) + Hc(i + 1, j + 1)) / 4 / band);
+    for (let b = b0; b <= b1; ++b) {
+        const t = b1 > b0 ? (b - b0) / (b1 - b0) : 0, f = t * 4, k = Math.min(3, Math.floor(f)), u = f - k;
+        cellsMesh((i, j) => cellBand(i, j) === b, PAL[k].map((v, q) => v + (PAL[k + 1][q] - v) * u), 'band');
+    }
+    // 경사 - 앞뒤 sk 칸(약 80 ~ 100 m)에 걸쳐 잰 실제 기울기: 5 % 아래 어둡게 · 5 ~ 10 % 노랑 · 10 ~ 15 % 주황 · 15 % 넘음 빨강 (걸어오기 힘든 비탈)
+    const sk = Math.max(1, Math.round((80 / Math.min(stepX, stepY) - 1) / 2));
+    const slope = new Float32Array(nx * ny);
+    for (let j = 0; j + 1 < ny; ++j)
+        for (let i = 0; i + 1 < nx; ++i) {
+            if (!inside[j * nx + i]) continue;
+            const dx = ((Hc(i + 1 + sk, j) + Hc(i + 1 + sk, j + 1)) - (Hc(i - sk, j) + Hc(i - sk, j + 1))) / (2 * (2 * sk + 1) * stepX);
+            const dy = ((Hc(i, j + 1 + sk) + Hc(i + 1, j + 1 + sk)) - (Hc(i, j - sk) + Hc(i + 1, j - sk))) / (2 * (2 * sk + 1) * stepY);
+            slope[j * nx + i] = Math.hypot(dx, dy) * 100;
+        }
+    const CUT = [-1, 5, 10, 15, 1e9], SCOL = [[0.17, 0.19, 0.17], [0.62, 0.56, 0.20], [0.78, 0.45, 0.16], [0.78, 0.20, 0.16]];
+    for (let c = 0; c < 4; ++c) cellsMesh((i, j) => { const v = slope[j * nx + i]; return v > CUT[c] && v <= CUT[c + 1]; }, SCOL[c], 'slope');
+    // 등고선 - 범위를 12 줄쯤으로, 다섯 번째마다 밝게 + 높이 숫자 (땅 위 0.6 m)
+    const cstep = niceStep(Math.max(1, (hi - lo) / 12));
+    const labels = [], span = 2 * area.r;
+    let lines = 0;
+    for (let lv = Math.ceil(lo / cstep) * cstep; lv <= hi; lv += cstep) {
+        const adj = new Map();
+        const link = (p, q) => { (adj.get(p) || adj.set(p, []).get(p)).push(q); (adj.get(q) || adj.set(q, []).get(q)).push(p); };
+        const ek = (i, j, dir) => (j * nx + i) * 2 + dir;   // dir 0 = 동쪽 변, 1 = 북쪽 변
+        const cr = (a, b) => (a < lv) !== (b < lv);
+        for (let j = 0; j + 1 < ny; ++j)
+            for (let i = 0; i + 1 < nx; ++i) {
+                if (!inside[j * nx + i]) continue;
+                const ks = [];
+                if (cr(Hc(i, j), Hc(i + 1, j))) ks.push(ek(i, j, 0));
+                if (cr(Hc(i + 1, j), Hc(i + 1, j + 1))) ks.push(ek(i + 1, j, 1));
+                if (cr(Hc(i, j + 1), Hc(i + 1, j + 1))) ks.push(ek(i, j + 1, 0));
+                if (cr(Hc(i, j), Hc(i, j + 1))) ks.push(ek(i, j, 1));
+                if (ks.length === 2) link(ks[0], ks[1]);
+                else if (ks.length === 4) {   // 안장 - 가운데 값으로 짝
+                    const hiC = (Hc(i, j) + Hc(i + 1, j) + Hc(i, j + 1) + Hc(i + 1, j + 1)) / 4 >= lv, hiA = Hc(i, j) >= lv;
+                    if (hiC === hiA) { link(ks[0], ks[1]); link(ks[2], ks[3]); } else { link(ks[0], ks[3]); link(ks[1], ks[2]); }
+                }
+            }
+        const pt = key => {
+            const k = key >> 1, dir = key & 1, i = k % nx, j = (k - i) / nx, i2 = dir === 0 ? i + 1 : i, j2 = dir === 0 ? j : j + 1;
+            const a = Hc(i, j), b = Hc(i2, j2), t = Math.abs(b - a) < 1e-9 ? 0.5 : (lv - a) / (b - a);
+            return [X(i, j) + (X(i2, j2) - X(i, j)) * t, Y(i, j) + (Y(i2, j2) - Y(i, j)) * t];
+        };
+        const major = Math.abs(lv) % (cstep * 5) < 1e-6;
+        const col = major ? [0.86, 0.78, 0.58] : [0.55, 0.50, 0.40];
+        const done = new Set();
+        for (const k0 of adj.keys()) {
+            if (done.has(k0)) continue;
+            let start = k0;
+            {   // 사슬 끝(이웃 1개)부터 - 고리면 아무 데서나
+                const seen = new Set([k0]);
+                let prev = k0, cur = k0;
+                for (;;) {
+                    const n = adj.get(cur);
+                    if (n.length < 2) { start = cur; break; }
+                    const nxt = n[0] === prev ? n[1] : n[0];
+                    if (seen.has(nxt)) break;
+                    seen.add(nxt); prev = cur; cur = nxt;
+                }
+            }
+            const chain = [];
+            let prev = -1, cur = start;
+            while (!done.has(cur)) {
+                done.add(cur);
+                chain.push(pt(cur));
+                const n = adj.get(cur);
+                let nxt = -1;
+                for (const q of n) if (q !== prev && !done.has(q)) { nxt = q; break; }
+                if (nxt < 0) { if (n.includes(start) && chain.length > 2) chain.push(chain[0]); break; }
+                prev = cur; cur = nxt;
+            }
+            // 짧은 가는 선(약 200 m 아래 - 작은 둔덕)은 건너뛴다. 객체 하나 만드는 데 3만 객체 장면에서 10 ms 넘게 들어
+            // 딱지도 붙이지 않는다 (도면층 '등고선' 으로 고른다)
+            if (chain.length < (major ? 3 : 8)) continue;
+            const P = [];
+            for (const q of chain) P.push(q[0], q[1], lv + 0.6);
+            const id = api.createPolyline({ points: P, closed: false, color: col });
+            if (id < 0) continue;
+            made.contour.push(id);
+            ++lines;
+            // 굵은 선에 높이 숫자 - 사슬 가운데, 다른 숫자와 지도 폭/15 넘게 떨어진 곳만 (최대 40개)
+            if (major && chain.length > 12 && labels.length < 40) {
+                const mid = chain[chain.length >> 1];
+                if (!labels.some(q => Math.hypot(q[0] - mid[0], q[1] - mid[1]) < span / 15)) {
+                    const tid = api.createText({ text: `${Math.round(lv)} m`, position: [mid[0], mid[1], lv + 1.5], height: Math.max(6, txt * 0.22), color: [0.90, 0.84, 0.66] });
+                    if (tid >= 0) { made.contour.push(tid); labels.push(mid); }
+                }
+            }
+        }
+    }
+    for (const [name, ids] of [[GROUND_BAND, made.band], [GROUND_SLOPE, made.slope], [GROUND_CONTOUR, made.contour]]) {
+        if (!ids.length) continue;
+        api.command(`-layer n "${name}"`);
+        api.actions([{ type: 'edit_selected', op: 'set', ids, key: 'layer', value: name }, { type: 'edit_selected', op: 'deselect' }]);
+        api.command(`-layer lock "${name}"`);
+    }
+    return { band, cstep, lines, bands: b1 - b0 + 1 };
+}
+const GROUND_VIEW_NAMES = ['한 가지 색', '높이별 색', '경사(걷기 힘든 곳)'];
+// 지금 지도 탭의 땅 보기 - 고른 도면층만 켜고, 등고선은 체크대로. 없는 도면층은 건너뜀
+export function applyGroundLayers() {
+    if (!activeIsMap()) return false;
+    const sc = api.scene(0), have = new Set(((sc && sc.layers) || []).map(l => l.name));
+    const v = Math.min(2, Math.max(0, state.settings.groundView | 0));
+    if (v > 0 && !have.has(v === 1 ? GROUND_BAND : GROUND_SLOPE)) { say('[지도] 이 지도에는 땅 색이 없습니다 — 후보지 지도를 다시 만들면 생깁니다'); return false; }
+    for (const [name, on] of [[GROUND_LAYER, v === 0], [GROUND_BAND, v === 1], [GROUND_SLOPE, v === 2], [GROUND_CONTOUR, !!state.settings.contours]])
+        if (have.has(name)) api.command(`-layer ${on ? 'on' : 'off'} "${name}"`);
+    return true;
+}
+// 지도 투명도 (데스크탑 g_mapAlpha · applyMapTone) - 1 = 지도 그대로, 낮추면 둘레 건물 · 도로가 비쳐 후보지 · 고객 건물 · 원 · 핀 · 글이 도드라짐.
+// 불투명도만으론 겹친 메시가 진하게 남아 같은 비율로 색도 회색(0.36) 쪽으로. 바꾸기 전 색은 남겨 두고 1 로 돌리면 되돌린다 (지도를 새로 만들면 버린다)
+const mapTone = { alpha: 1, sig: '', orig: null };
+function activeIsMap() { const on = (api.documents() || []).find(d => d.active); return !!on && on.name === MAP_TITLE; }
+function mapFadeable(info) {
+    const t = info.plugin;
+    if (!t) return /^건물:/.test(info.layer || '');               // 엔진이 세운 둘레 건물 (딱지 없음)
+    if (t.type === 'sitemark') return !!t.data && t.data.kind === 'road';   // 도로
+    return false;                                                    // 후보지 · 고객 건물 · 원 · 핀 · 글
+}
+export function applyMapTone() {
+    if (!activeIsMap()) return -1;
+    if (mapTone.sig !== mapSig) { mapTone.orig = null; mapTone.sig = mapSig; }
+    const a = Math.min(1, Math.max(0, mapTone.alpha)), full = a >= 0.999;
+    if (full && !mapTone.orig) return 0;
+    if (!mapTone.orig) {
+        mapTone.orig = new Map();   // 색 키 → {color, byLayer, ids}
+        const sc = api.scene(1000000);
+        for (const o of (sc && sc.objects) || []) {
+            const info = api.object(o.id);
+            if (!info || !mapFadeable(info) || !info.color) continue;
+            const key = info.color.map(v => v.toFixed(4)).join(',') + (info.colorByLayer ? '|L' : '');
+            if (!mapTone.orig.has(key)) mapTone.orig.set(key, { color: info.color.slice(), byLayer: !!info.colorByLayer, ids: [] });
+            mapTone.orig.get(key).ids.push(o.id);
+        }
+    }
+    const groups = [...mapTone.orig.values()];
+    const all = groups.flatMap(g => g.ids);
+    if (!all.length) return 0;
+    const acts = [{ type: 'edit_selected', op: 'set', ids: all, key: 'opacity', value: full ? 1 : a }];
+    for (const g of groups) {
+        acts.push({ type: 'edit_selected', op: 'set', ids: g.ids, key: 'color', value: full ? g.color : g.color.map(v => v * a + 0.36 * (1 - a)) });
+        if (full && g.byLayer) acts.push({ type: 'edit_selected', op: 'set', ids: g.ids, key: 'colorByLayer', value: true });
+    }
+    acts.push({ type: 'edit_selected', op: 'deselect' });
+    api.transaction('지도 투명도', () => api.actions(acts));
+    if (full) mapTone.orig = null;
+    say(`[지도] 지도 투명도 ${Math.round(a * 100)}% — 둘레 건물·도로 ${S.withCommas(all.length)}개`);
+    return all.length;
+}
+// 원 굵기 (데스크탑 applyRingWidth) - 지금 지도 탭의 반경 원 띠를 설정 굵기로 다시 (0 = 가는 선만)
+export function applyRingWidth() {
+    if (!activeIsMap()) return -1;
+    const f = state.settings.ringWidth;
+    const rings = [], bands = [];
+    for (const t of api.tagged() || []) {
+        if (t.type !== 'map' || !t.data) continue;
+        if (t.data.kind === 'ring') rings.push(t);
+        else if (t.data.kind === 'band') bands.push(t.id);
+    }
+    if (!rings.length) return 0;
+    let made = 0;
+    api.command(`-layer unlock "${MAP_DECO}"`);
+    api.transaction('원 굵기', () => {
+        if (bands.length) api.actions([{ type: 'edit_selected', op: 'delete', ids: bands }]);
+        if (f <= 0) return;
+        const ids = [];
+        for (const rg of rings) {
+            const o = api.object(rg.id);
+            if (!o || !o.bounds) continue;
+            const mn = o.bounds.min, mx = o.bounds.max, r = (mx[0] - mn[0]) / 2, cx = (mn[0] + mx[0]) / 2, cy = (mn[1] + mx[1]) / 2;
+            const bw = rg.data.bw > 0 ? rg.data.bw : r * 0.05;
+            const w = Math.min(bw * f, r * 0.5), rIn = r - w / 2, rOut = r + w / 2, z = mn[2] - 0.2, P = [], I = [];
+            for (let k = 0; k < 96; ++k) {
+                const t = k * Math.PI / 48;
+                P.push(cx + rIn * Math.cos(t), cy + rIn * Math.sin(t), z, cx + rOut * Math.cos(t), cy + rOut * Math.sin(t), z);
+                const a = 2 * k, b = a + 1, c2 = 2 * ((k + 1) % 96), d = c2 + 1;
+                I.push(a, b, d, a, d, c2);
+            }
+            const id = api.createMesh({ positions: P, indices: I, color: o.color || [0.9, 0.7, 0.2] });
+            if (id < 0) continue;
+            api.setTag(id, 'map', { letter: rg.data.letter, kind: 'band', f });
+            ids.push(id);
+            ++made;
+        }
+        if (ids.length) api.actions([{ type: 'edit_selected', op: 'set', ids, key: 'layer', value: MAP_DECO }, { type: 'edit_selected', op: 'deselect' }]);
+    });
+    api.command(`-layer lock "${MAP_DECO}"`);
+    say(f > 0 ? `[지도] 원 굵기 ×${S.fmt1(f)} — 띠 ${made}개` : '[지도] 원 굵기 0 — 가는 선만');
+    return made;
+}
 // 탭 이름들 - 지금 탭에 * (시험)
 export function mapTabs() { return (api.documents() || []).map(d => d.name + (d.active ? '*' : '')).join('|'); }
 // ③ 후보지 지도 단추
@@ -1317,6 +1589,9 @@ async function placeMap(sites, area) {
         api.actions([{ type: 'edit_selected', op: 'set', ids, key: 'layer', value: name }, { type: 'edit_selected', op: 'deselect' }]);
     }
     if (spheres.length) api.actions([{ type: 'edit_selected', op: 'set', ids: spheres, key: 'opacity', value: 0.8 }, { type: 'edit_selected', op: 'deselect' }]);
+    let gv = null;
+    if (gs) try { gv = api.transaction('땅 색 · 등고선', () => buildGroundViews(gs, area, D, txt)); } catch (e) { say('[지도] 땅 색 - ' + e.message); }
+    if (gv) applyGroundLayers();
     for (const name of [MAP_DECO, MAP_ROADNAME, GROUND_LAYER]) api.command(`-layer lock "${name}"`);
     // 시점 - 실제 건물이면 등각으로 원들에 맞춘다, 아니면 평면
     api.actions([{ type: 'view_control', op: area.real ? 'iso' : 'top' }]);
@@ -1327,8 +1602,10 @@ async function placeMap(sites, area) {
     let s = `[지도] 후보지 ${sites.length}곳 — 객체 ${count}개 · 실제 건물 ${S.withCommas(made)}동(반경 ${kmText(area.r)}) · 고객·후보지 건물 ${tinted}동 색칠`;
     if (roads.km > 0) s += ` · 도로 ${kmText(roads.km * 1000)}`;
     if (grd) s += ` · 땅 높이 ${Math.round(gs.lowest)} m 부터`;
+    if (gv) s += ` · 땅 색(높이 ${gv.band} m 띠 ${gv.bands}개 · 경사) · 등고선 ${gv.lines}줄(${gv.cstep} m 간격)`;
     if (aptLabels) s += ` · 아파트 단지 이름 ${aptLabels}곳(범위 안 단지 ${apts.length}곳)`;
     say(s + ` · ${S.fmt1((performance.now() - t0) / 1000)}초`);
+    if (mapTone.alpha < 0.999) applyMapTone();
     return { sites: sites.length, count, tinted, roads: roads.meshes, apts: aptLabels, real: area.real };
 }
 // 동 번호가 아닌 딸린 건물(상가 · 관리동 등) - 단지의 "N개 동"에서 뺀다
@@ -1588,6 +1865,41 @@ function sitesTab(box) {
     const mapBtn = button(state.busy === '후보지 지도' ? '후보지 지도 만드는 중…' : '후보지 지도', 'map-all', () => startMap(), 'flex:1');
     mapBtn.title = '모든 후보지 · 도로를 한 탭에 — 바뀐 후보지가 없으면 다시 안 만들고 지도 탭으로';
     box.appendChild(row(mapBtn));
+    // 지도 투명도 · 원 굵기 (데스크탑 같은 자리) - 놓으면 바뀜, 후보지 지도 탭에서
+    const mapSlider = (label, key, min, max, step, val, fmt, apply) => {
+        const sl = el('input', '', 'flex:1', { type: 'range', min: String(min), max: String(max), step: String(step), 'data-site': key });
+        sl.value = String(val);
+        const v = el('span', fmt(val), 'width:34px;text-align:right');
+        sl.addEventListener('input', () => { v.textContent = fmt(+sl.value); });
+        sl.addEventListener('change', () => { apply(+sl.value); if (!activeIsMap()) say(`[지도] ${label} ${fmt(+sl.value)} — 후보지 지도 탭에서 바뀝니다`); });
+        const r = row(el('span', label, 'width:60px'), sl, v);
+        r.style.fontSize = '11px';
+        r.title = key === 'mapAlpha' ? '후보지 지도 탭의 둘레 건물·도로 — 100% = 그대로, 낮추면 비쳐서 후보지·고객 건물만 도드라짐 (놓으면 바뀜)'
+                                     : '후보지 지도 반경 원의 경계 띠 — 1 = 기본, 0 = 가는 선만, 3 = 세 배 (놓으면 바뀜)';
+        box.appendChild(r);
+    };
+    mapSlider('지도 투명도', 'mapAlpha', 0, 1, 0.05, mapTone.alpha, x => Math.round(x * 100) + '%', x => { mapTone.alpha = x; applyMapTone(); });
+    mapSlider('원 굵기', 'ringWidth', 0, 3, 0.1, st.ringWidth, x => '×' + x.toFixed(1), x => { st.ringWidth = Math.round(x * 10) / 10; saveSettings(); applyRingWidth(); });
+    {   // 지형 색 · 등고선 (데스크탑 groundView · contours) - 후보지 지도 탭의 땅
+        const gv = el('select', '', INPUT + ';flex:1', { 'data-site': 'groundView' });
+        GROUND_VIEW_NAMES.forEach((t, i) => { const o = el('option', t); o.value = String(i); gv.appendChild(o); });
+        gv.value = String(st.groundView | 0);
+        gv.title = "후보지 지도의 땅 — 한 가지 색(도면층 '땅 높이' 색) · 높이별 색 · 경사(5 % 노랑 · 10 % 주황 · 15 % 넘음 빨강 — 걸어오기 힘든 비탈)";
+        const ck = el('input', '', '', { type: 'checkbox', 'data-site': 'contours' });
+        ck.checked = st.contours !== false;
+        const lab = el('label', '', 'display:flex;align-items:center;gap:3px');
+        lab.appendChild(ck); lab.appendChild(document.createTextNode('등고선'));
+        lab.title = '후보지 지도에 등고선 — 밝은 선(다섯 번째마다)에 높이 숫자';
+        const onChange = () => {
+            st.groundView = +gv.value | 0; st.contours = ck.checked; saveSettings();
+            if (!applyGroundLayers() && !activeIsMap()) say(`[지도] 지형 색 ${GROUND_VIEW_NAMES[st.groundView]}${st.contours ? ' · 등고선' : ''} — 후보지 지도 탭에서 바뀝니다`);
+        };
+        gv.addEventListener('change', onChange);
+        ck.addEventListener('change', onChange);
+        const r = row(el('span', '지형 색', 'width:60px'), gv, lab);
+        r.style.fontSize = '11px';
+        box.appendChild(r);
+    }
     box.appendChild(row(button('내보내기', 'export', exportJson), button('가져오기', 'import', importJson)));
 }
 // 패널 글줄 (데스크탑 textRow 의 accent · muted · warn · ok)
