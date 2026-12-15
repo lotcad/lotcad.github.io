@@ -615,6 +615,8 @@ export function interiorBounds(letter) {
     }
     return lo ? { min: lo, max: hi } : null;
 }
+// 지금 탭에 놓인 인테리어가 후보지 설정(custom)대로인가 (시험)
+export function placedMatches(letter) { const c = loadCandidates().find(x => x.letter === letter); return !!c && placedPrint(letter) === layoutPrint(c); }
 // 장면 도로 [{id, cls}] (시험)
 export function sceneRoads() { return marks('').filter(t => t.data.kind === 'road').map(t => { const o = api.object(t.id); return { id: t.id, cls: t.data.cls, layer: o ? o.layer : '' }; }); }
 export function removeMarks(letter) {
@@ -662,23 +664,34 @@ async function drawRing(letter, centre, r, color) {
         }
     });
 }
-// 가상 배치 가구를 그 층 높이에 (색마다 메시 하나) - 건물은 반투명으로
+// 가상 배치 가구를 그 층 높이에 (색마다 메시 하나) - 건물은 반투명으로.
+// 인테리어 편집 탭(그 후보지)에서는 그 층만: 외벽 원점(건물 상자 가운데) 기준 지역 좌표 m, 바닥 0 (데스크탑 editEnv baseZ = mn.z)
 async function placeInterior(c, b, fp, floor) {
-    const [lon, lat] = S.to4326(b.cx, b.cy);
-    ensureOrigin(lat, lon);
-    const floors = Math.max(1, b.floors || c.floors || 1);
-    const H = b.height > 0 && b.height <= floors * 8 + 10 ? b.height : floors * 3.3;
-    // 그 건물 (장면에 있으면) - 엔진이 땅에 앉힌 밑면 높이에서 층을 쌓는다. 없으면 엔진과 같은 규칙(상자 네 모서리 · 가운데 중 가장 낮은 땅)
-    const ids = S.isVirtualKey(c.a1) ? vsiteIds([c.a1]) : sceneBuildings([c.a1], lat, lon, 80);
-    let base = Infinity;
-    for (const id of ids) { const o = api.object(id); if (o && o.bounds) base = Math.min(base, o.bounds.min[2]); }
-    if (!Number.isFinite(base)) base = b.box ? await seatZ5186(b.box) : 0;
-    const floorH = H / floors;
-    let z0 = base + (Math.min(floor, floors) - 1) * floorH + 0.05;
-    // 비탈: 엔진은 건물을 가장 낮은 모서리 땅에 앉혀 오르막 쪽 땅이 낮은 층 바닥보다 높다 (역삼동 737 1층 - 바닥 42.9 m, 구획 밑 땅 46.5 m).
-    // 가게 구획(층 전체 바닥판 빼고) 밑 땅이 바닥보다 높으면 바닥을 그 땅 위로 올린다 - 가구가 땅에 묻히지 않게
-    const lift = await groundUnder(fp);
-    if (lift !== null && lift + 0.15 > z0) z0 = lift + 0.15;
+    const et = editTab(), local = et && et.letter === c.letter ? et : null;
+    let ids = [], floorH, z0, toXY;
+    if (local) {
+        floorH = local.floorH > 0 ? local.floorH : S.VIRTUAL_FLOOR_M;
+        z0 = 0.05;
+        toXY = pts => { const o = []; for (const [x, y] of pts) o.push(x - local.ox, y - local.oy); return o; };
+    } else {
+        const [lon, lat] = S.to4326(b.cx, b.cy);
+        ensureOrigin(lat, lon);
+        const floors = Math.max(1, b.floors || c.floors || 1);
+        const H = b.height > 0 && b.height <= floors * 8 + 10 ? b.height : floors * 3.3;
+        // 그 건물 (장면에 있으면) - 엔진이 땅에 앉힌 밑면 높이에서 층을 쌓는다. 없으면 엔진과 같은 규칙(상자 네 모서리 · 가운데 중 가장 낮은 땅)
+        ids = S.isVirtualKey(c.a1) ? vsiteIds([c.a1]) : sceneBuildings([c.a1], lat, lon, 80);
+        let base = Infinity;
+        for (const id of ids) { const o = api.object(id); if (o && o.bounds) base = Math.min(base, o.bounds.min[2]); }
+        if (!Number.isFinite(base)) base = b.box ? await seatZ5186(b.box) : 0;
+        floorH = H / floors;
+        z0 = base + (Math.min(floor, floors) - 1) * floorH + 0.05;
+        // 비탈: 엔진은 건물을 가장 낮은 모서리 땅에 앉혀 오르막 쪽 땅이 낮은 층 바닥보다 높다 (역삼동 737 1층 - 바닥 42.9 m, 구획 밑 땅 46.5 m).
+        // 가게 구획(층 전체 바닥판 빼고) 밑 땅이 바닥보다 높으면 바닥을 그 땅 위로 올린다 - 가구가 땅에 묻히지 않게
+        const lift = await groundUnder(fp);
+        if (lift !== null && lift + 0.15 > z0) z0 = lift + 0.15;
+        toXY = toDrawing5186;
+    }
+    const cv = layoutPrint(c);   // 배치 지문 - 다른 탭에서 고쳤으면 '보기' 가 다시 놓는다
     const groups = new Map();
     for (const box of fp.boxes) {
         if (box.cat === 'text') continue;
@@ -692,7 +705,7 @@ async function placeInterior(c, b, fp, floor) {
             const pos = [], idx = [];
             for (const bx of g.boxes) {
                 const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([su, sv]) => IL.toFile(fp, bx.u + su * bx.w / 2, bx.v + sv * bx.d / 2));
-                const d = toDrawing5186(corners);
+                const d = toXY(corners);
                 if (!d) return;
                 const zb = z0 + (bx.z0 || 0), zt = zb + Math.max(0.02, Math.min(bx.h || 0.02, floorH - 0.1));
                 const base = pos.length / 3;
@@ -705,7 +718,7 @@ async function placeInterior(c, b, fp, floor) {
             const id = api.createMesh({ positions: pos, indices: idx, color: g.color });
             // 층 전체 바닥판(사용 가능 영역)만 든 메시는 plate - '보기' 줌에서 뺀다
             const plate = g.boxes.every(bx => bx.cat === 'floor' && bx.label === '사용 가능 영역');
-            if (id >= 0) api.setTag(id, 'sitemark', plate ? { letter: c.letter, kind: 'interior', floor, plate: true } : { letter: c.letter, kind: 'interior', floor });
+            if (id >= 0) api.setTag(id, 'sitemark', plate ? { letter: c.letter, kind: 'interior', floor, cv, plate: true } : { letter: c.letter, kind: 'interior', floor, cv });
         }
     });
     // 그 건물은 반투명 (장면에 있으면)
@@ -756,6 +769,200 @@ async function drawVirtual(vs) {
 function removeMarksOfKind(letter, kind) {
     const ids = marks(letter).filter(t => t.data.kind === kind).map(t => t.id);
     if (ids.length) api.actions([{ type: 'edit_selected', op: 'delete', ids }]);
+}
+
+// ── 인테리어 (데스크탑 ⑤ 고른 후보지 · 인테리어 편집 탭) ───────────────────────────
+// 상권 화면(둘레 건물 · 위층)에서 떼어 그 층만 따로 - 새 탭 "A 1층 인테리어" 에 그 층 외벽(반투명, 층 높이 하나)을 세우고
+// 딱지 editenv {a1, letter, floor, floors, floorH, from, ox, oy} 로 알아본다. 고친 값은 후보지 custom (데스크탑과 같은 모양)에 남아
+// 상권 탭으로 돌아가 '보기' 하면 배치 지문(cv)이 달라진 그 후보지를 다시 놓는다.
+// 웹에 아직 없는 것: 가구 끌어 옮기기 · 우클릭 메뉴 · 입구 벽 클릭 · 가구 넣기 (엔진 이벤트가 생기면), 그 공간만 보기
+const EDIT_WALL = [0.72, 0.76, 0.82];
+const SIDE_NAME = ['짧은 변 ①', '짧은 변 ②', '긴 변 ①', '긴 변 ②'];
+function editTitle(L, floor) { return `${L} ${floor}층 인테리어`; }
+// 지금 탭이 인테리어 편집 탭이면 그 딱지 내용 + id
+function editTab() {
+    if (!api) return null;
+    const t = (api.tagged() || []).find(x => x.type === 'editenv' && x.data && x.data.letter);
+    return t ? { ...t.data, id: t.id } : null;
+}
+function customCore(cu) {
+    if (!cu || typeof cu !== 'object' || Array.isArray(cu)) return {};
+    const v = { ...cu };
+    delete v.variants;   // 배치안 목록은 배치를 바꾸지 않는다
+    return v;
+}
+function layoutPrint(c) { return JSON.stringify(customCore(c.custom)); }
+// 장면에 놓인 그 후보지 배치의 지문 (없으면 null · 지문 없이 놓인 옛 배치는 '{}')
+function placedPrint(letter) {
+    const t = marks(letter).find(x => x.data.kind === 'interior');
+    return t ? (typeof t.data.cv === 'string' ? t.data.cv : '{}') : null;
+}
+function conceptOf(c) { return (c.store && c.store.concept) || state.settings.concept; }
+// 후보지 custom 고치기 - fn(cu) 가 고친 cu (또는 새 값) - 비면 custom 을 지운다
+function editCustom(letter, fn) {
+    const cands = loadCandidates();
+    const c = cands.find(x => x.letter === letter);
+    if (!c) { say(`[인테리어] ${letter} 가 목록에 없습니다`); return null; }
+    let cu = c.custom && typeof c.custom === 'object' && !Array.isArray(c.custom) ? JSON.parse(JSON.stringify(c.custom)) : {};
+    const out = fn(cu);
+    if (out !== undefined) cu = out;
+    if (!cu || typeof cu !== 'object' || !Object.keys(cu).length) delete c.custom; else c.custom = cu;
+    saveCandidates(cands);
+    return c;
+}
+// 그 후보지만 지금 탭에 다시 배치 (데스크탑 startAnalysis(quiet, only, layoutOnly)) - 경쟁 가게 · 주민은 그대로
+export function relayout(letter) {
+    return busy('다시 배치', async () => {
+        const cands = loadCandidates();
+        const c = cands.find(x => x.letter === letter);
+        if (!c) return null;
+        const { it, floor, b, fp, raw } = await layoutCandidate(c, IL.parseConcept(conceptOf(c)));
+        if (!b || !fp || !fp.ok) { say(`[인테리어] ${letter} 배치 못 함 — ` + (b ? fp.error : '건물 윤곽을 못 찾음')); return null; }
+        c.store = S.storeJson(it, floor, fp, raw, IL.planToJson);
+        saveCandidates(cands);
+        await placeInterior(c, b, fp, floor);
+        say(`[인테리어] ${letter} ${floor}층 — 고친 대로 다시 배치했습니다: ${fp.summary}`);
+        return fp.summary;
+    });
+}
+function setCustom(letter, fn) { if (editCustom(letter, fn)) return relayout(letter); return Promise.resolve(null); }
+function setOrient(letter, fn) {
+    return setCustom(letter, cu => {
+        const o = cu.orient && typeof cu.orient === 'object' ? cu.orient : {};
+        fn(o);
+        if (Object.keys(o).length) cu.orient = o; else delete cu.orient;
+    });
+}
+// 인테리어 편집 탭 열기 (데스크탑 openInteriorTab · makeEditTab) - 이미 열려 있으면 그 탭으로
+export function openInteriorTab(letter) {
+    return busy('인테리어 편집', async () => {
+        const c = loadCandidates().find(x => x.letter === letter);
+        if (!c) { say(`[인테리어] ${letter} 가 목록에 없습니다`); return null; }
+        const floor = Math.max(1, Math.trunc(+c.floor || 1));
+        const title = editTitle(letter, floor);
+        ui.sel = letter;
+        const at = api.findDocument(title);
+        if (at >= 0) { cutOff(); api.activateDocument(at); say(`[인테리어] ${title} 탭으로`); return title; }
+        const cx = Array.isArray(c.centre) ? +c.centre[0] : 0, cy = Array.isArray(c.centre) ? +c.centre[1] : 0;
+        say(`[인테리어] ${title} — 건물 윤곽을 읽는 중…`);
+        const b = c.virtual ? S.virtualBuilding(S.vsiteFrom(c.virtual)) : cx ? await S.buildingByA1(api.geo, c.a1, cx, cy) : null;
+        if (!b) { say(`[인테리어] ${letter} 건물 윤곽을 못 찾았습니다`); return null; }
+        const floors = Math.max(1, b.floors || c.floors || 1, floor);
+        const fh = b.height > 0 && b.height <= floors * 8 + 10 ? b.height / floors : S.VIRTUAL_FLOOR_M;   // 모르면 3.5 m
+        const on = (api.documents() || []).find(d => d.active);
+        const from = on ? on.name : '';
+        cutOff();
+        api.newDocument(title);
+        // 외벽 - 그 층 하나 높이. 원점 = 건물 상자 가운데(1 m 반올림). 데스크탑은 안팎 두 겹 면이지만 웹 엔진은 겹친 두 면의
+        // 대각선을 모서리로 그려서, 변마다 바깥으로 0.15 m 두께 판(상자)으로 세운다 - 어느 쪽에서 봐도 보이고 모서리는 판 윤곽뿐
+        const ox = Math.round(0.5 * (b.box[0] + b.box[2])), oy = Math.round(0.5 * (b.box[1] + b.box[3]));
+        const P = [], I = [], T = 0.15;
+        for (const ring of S.shapeRings(b.rings)) {
+            let area = 0;   // 고리 방향 - 바깥쪽 법선을 고른다
+            for (let k = 0; k < ring.length; ++k) { const a = ring[k], q = ring[(k + 1) % ring.length]; area += a[0] * q[1] - q[0] * a[1]; }
+            const sgn = area >= 0 ? 1 : -1;
+            for (let k = 0; k < ring.length; ++k) {
+                const a = ring[k], q = ring[(k + 1) % ring.length];
+                const L = Math.hypot(q[0] - a[0], q[1] - a[1]);
+                if (L < 0.01) continue;
+                const nx = sgn * (q[1] - a[1]) / L * T, ny = -sgn * (q[0] - a[0]) / L * T;   // 반시계 고리의 바깥 = 오른쪽
+                const i0 = P.length / 3;
+                for (const z of [0, fh])
+                    P.push(a[0] - ox, a[1] - oy, z, q[0] - ox, q[1] - oy, z, q[0] - ox + nx, q[1] - oy + ny, z, a[0] - ox + nx, a[1] - oy + ny, z);
+                for (const v of [0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7, 4, 5, 6, 4, 6, 7, 0, 3, 2, 0, 2, 1]) I.push(i0 + v);
+            }
+        }
+        let env = -1;
+        api.transaction('인테리어 편집 외벽', () => {
+            env = P.length >= 24 ? api.createMesh({ positions: P, indices: I, color: EDIT_WALL }) : -1;
+            if (env >= 0) api.setTag(env, 'editenv', { a1: c.a1, letter, floor, floors, floorH: fh, from, ox, oy });
+        });
+        if (env < 0) { say('[인테리어] 외벽을 못 세웠습니다'); return null; }
+        api.actions([{ type: 'edit_selected', op: 'set', ids: [env], key: 'opacity', value: 0.35 }, { type: 'edit_selected', op: 'deselect' }]);
+        say(`[인테리어] ${title} — 그 층만 따로 열었습니다. 배치하는 중…`);
+        const L = await layoutCandidate(c, IL.parseConcept(conceptOf(c)));
+        if (L.fp && L.fp.ok) await placeInterior(c, L.b, L.fp, L.floor);
+        else say(`[인테리어] ${letter} 배치 못 함 — ` + (L.fp ? L.fp.error : '건물 윤곽을 못 찾음'));
+        // 새 탭에 막 놓은 메시는 몇 프레임 뒤에야 범위가 잡힌다 - 범위가 멈춘 뒤에 맞춰야 줌이 구획을 잡는다
+        await boundsSettled(viewIds(letter));
+        editView('iso');
+        return title;
+    });
+}
+// 편집 탭 시점 - 그 층 바닥판에 맞춰 위에서 · 비스듬히
+// 시점에 맞출 인테리어 - 가게 구획 (층 전체 바닥판은 빼고, 그것뿐이면 그것)
+function viewIds(L) {
+    const tags = marks(L).filter(t => t.data.kind === 'interior');
+    const ids = tags.filter(t => !t.data.plate).map(t => t.id);
+    return ids.length ? ids : tags.map(t => t.id);
+}
+// 그 물체들의 범위가 두 번 연달아 같을 때까지 (최대 3초) 기다린다
+async function boundsSettled(ids) {
+    const key = () => ids.map(id => { const o = api.object(id); return o && o.bounds ? o.bounds.min.concat(o.bounds.max).map(v => v.toFixed(3)).join(',') : '?'; }).join(';');
+    let last = null;
+    for (let i = 0; i < 30; ++i) {
+        await new Promise(r => setTimeout(r, 100));
+        const k = key();
+        if (k === last && !k.includes('?')) return true;
+        last = k;
+    }
+    return false;
+}
+export function editView(kind) {
+    const et = editTab();
+    const L = et ? et.letter : ui.sel;
+    if (!L) return 0;
+    const ids = viewIds(L);
+    api.actions([{ type: 'view_control', op: kind === 'top' ? 'top' : 'iso' }]);
+    if (!ids.length) return 0;
+    api.select(ids);
+    api.command('zoom o');
+    api.actions([{ type: 'edit_selected', op: 'deselect' }]);
+    return ids.length;
+}
+// "← 상권 화면으로" - 연 탭(없으면 인테리어 · 지도가 아닌 첫 탭)으로 가서 그 후보지를 본다 (고친 배치면 다시 놓음)
+export function backFromEdit() {
+    const et = editTab();
+    let d = et && et.from ? api.findDocument(et.from) : -1;
+    if (d < 0) d = (api.documents() || []).findIndex(x => !/인테리어$/.test(x.name) && x.name !== MAP_TITLE);
+    if (d < 0) { say('[인테리어] 돌아갈 상권 탭이 없습니다'); return Promise.resolve(null); }
+    api.activateDocument(d);
+    refresh();
+    const c = et ? loadCandidates().find(x => x.letter === et.letter) : null;
+    return c ? viewCandidate(c) : Promise.resolve(null);
+}
+// 배치안 - 지금 설정(custom)과 그 평면을 이름 붙여 남기고, 불러오면 그 설정으로 다시 배치 (custom.variants {이름: {custom, plan, summary, hallName, savedAt}})
+function nowText() {
+    const d = new Date(), p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+export function variantSave(letter) {
+    const c = loadCandidates().find(x => x.letter === letter);
+    if (!c || !c.store || !c.store.plan) { say('[배치안] 배치가 끝난 뒤에 남길 수 있습니다'); return ''; }
+    const vs = c.custom && c.custom.variants ? c.custom.variants : {};
+    let n = 1;
+    while (vs['안 ' + n]) ++n;
+    const name = '안 ' + n;
+    const e = { custom: customCore(c.custom), plan: c.store.plan, summary: c.store.summary || '', savedAt: nowText() };
+    if (c.store.hall) e.hallName = c.store.hall.name;
+    editCustom(letter, cu => { cu.variants = { ...(cu.variants || {}), [name]: e }; });
+    say(`[배치안] ${letter} 지금 배치를 ${name} 로 남겼습니다 — 값을 바꿔 보고 불러오기로 돌아오세요`);
+    refresh();
+    return name;
+}
+export function variantLoad(letter, name) {
+    const c = loadCandidates().find(x => x.letter === letter);
+    const e = c && c.custom && c.custom.variants ? c.custom.variants[name] : null;
+    if (!e) return Promise.resolve(null);
+    say(`[배치안] ${letter} ${name} 을 불러와 다시 배치합니다`);
+    return setCustom(letter, cu => ({ ...(e.custom || {}), variants: cu.variants }));
+}
+export function variantDelete(letter, name) {
+    editCustom(letter, cu => {
+        if (cu.variants) { delete cu.variants[name]; if (!Object.keys(cu.variants).length) delete cu.variants; }
+    });
+    say(`[배치안] ${letter} ${name} 을 지웠습니다`);
+    refresh();
 }
 
 // ── 후보지 지도 (데스크탑 startMap · placeMap) ─────────────────────────────────
@@ -1188,6 +1395,13 @@ function openPanel() {
     panel.appendChild(ui.body);
     panel.appendChild(ui.status);
     if (!ui.tab) ui.tab = loadCandidates().length ? 'sites' : 'find';
+    // 탭(문서)이 바뀌면 패널을 다시 그린다 - 인테리어 편집 탭과 상권 탭의 패널이 다르다
+    ui.docTimer = setInterval(() => {
+        if (!api || !panel) return;
+        const on = (api.documents() || []).find(d => d.active);
+        const key = on ? on.index + '|' + on.name : '';
+        if (key !== ui.docKey) { const first = ui.docKey === undefined; ui.docKey = key; if (!first && !state.busy) refresh(); }
+    }, 700);
     refresh();
 }
 
@@ -1196,7 +1410,10 @@ function refresh() {
     for (const b of ui.tabs.children) b.style.background = b.getAttribute('data-site') === 'tab-' + ui.tab ? '#0e639c' : '#3a3d41';
     ui.body.textContent = '';
     if (state.busy) ui.body.appendChild(el('div', `${state.busy} 중…`, 'color:#e0c060;margin-bottom:4px', { 'data-site': 'busy' }));
-    if (ui.tab === 'find') findTab(ui.body);
+    const et = editTab();   // 인테리어 편집 탭이면 그 탭 패널만 (데스크탑 addEditPanel)
+    ui.tabs.style.display = et ? 'none' : 'flex';
+    if (et) editPanel(ui.body, et);
+    else if (ui.tab === 'find') findTab(ui.body);
     else if (ui.tab === 'store') storeTab(ui.body);
     else sitesTab(ui.body);
 }
@@ -1310,14 +1527,21 @@ function sitesTab(box) {
     if (!cands.length) { box.appendChild(el('div', '후보지가 없습니다 — ① 찾기에서 주변 고객을 골라 저장하세요', 'opacity:.8')); }
     const list = el('div', '', '', { 'data-site': 'ranked' });
     box.appendChild(list);
+    const selBox = el('div', '', '', { 'data-site': 'selected' });
+    box.appendChild(selBox);
     if (cands.length) {
         ranked().then(({ cands: cs, ranks }) => {
             list.textContent = '';
+            const k = ranks.findIndex(r => cs[r.index].letter === ui.sel);
+            if (k >= 0) selectedSection(selBox, cs[ranks[k].index], k + 1, ranks[k]);
             ranks.forEach((r, k) => {
                 const c = cs[r.index];
                 const card = el('div', '', `border:1px solid #444;padding:4px;margin:3px 0;${k === 0 ? 'background:#1f2a3a' : ''}`, { 'data-site': 'cand-' + c.letter });
                 const head = el('div', '', 'display:flex;align-items:center;gap:6px');
-                head.appendChild(el('b', `${k + 1}위 ${c.letter}`, 'min-width:44px'));
+                const nm = el('b', `${k + 1}위 ${c.letter}`, 'min-width:44px;cursor:pointer' + (c.letter === ui.sel ? ';color:#e0c060' : ''), { 'data-site': 'sel-' + c.letter });
+                nm.title = '고르기 — 아래에 미리보기 · 인테리어';
+                nm.addEventListener('click', () => { ui.sel = ui.sel === c.letter ? '' : c.letter; refresh(); });
+                head.appendChild(nm);
                 head.appendChild(el('span', S.addressWithFloor(c), 'flex:1;font-size:11px'));
                 head.appendChild(el('b', S.withCommas(r.score) + '점', '', { 'data-site': 'score-' + c.letter }));
                 card.appendChild(head);
@@ -1366,7 +1590,187 @@ function sitesTab(box) {
     box.appendChild(row(mapBtn));
     box.appendChild(row(button('내보내기', 'export', exportJson), button('가져오기', 'import', importJson)));
 }
+// 패널 글줄 (데스크탑 textRow 의 accent · muted · warn · ok)
+function line(box, text, kind, key) {
+    const css = { accent: 'color:#9cdcfe;margin-top:6px', muted: 'font-size:11px;opacity:.75', warn: 'font-size:11px;color:#e0a060', ok: 'font-size:11px;color:#8fd18f' }[kind] || 'font-size:11px';
+    const d = el('div', text, css + ';white-space:pre-wrap', key ? { 'data-site': key } : undefined);
+    box.appendChild(d);
+    return d;
+}
+function sep(box) { box.appendChild(el('div', '', 'border-top:1px solid #444;margin:6px 0')); }
+// 인테리어 요약 한 줄 (데스크탑 addInteriorControls 상권 탭 쪽)
+function interiorSummary(c) {
+    const base = IL.parseConcept(conceptOf(c)), eff = S.withCustom(IL.cloneProgram(base), c.custom);
+    const fl = Math.max(1, Math.trunc(+c.floor || 1));
+    let t = '인테리어 — ';
+    if (base.hasHall) t += `홀 ${base.hallUnit.name} ${eff.hallWant > 0 ? eff.hallWant + '대' : '들어가는 만큼'} · 띄움 ${eff.hallClear.toFixed(1)} m`;
+    for (const r of eff.rooms) t += ` · ${r.label} ${r.count}`;
+    const cu = c.custom;
+    if (cu && cu.orient && typeof cu.orient === 'object' && Object.keys(cu.orient).length) t += ' · 방향 고침';
+    const pins = cu && cu.pins && cu.pins[String(fl)] ? Object.keys(cu.pins[String(fl)]).length : 0;
+    if (pins) t += ` · ${fl}층 손질 ${pins}개`;
+    return t;
+}
+// ③ 고른 후보지 - 미리보기(미니뷰) · [인테리어 편집] (데스크탑 상권 탭 고른 후보지 칸)
+function selectedSection(box, c, k, r) {
+    const L = c.letter, fl = Math.max(1, Math.trunc(+c.floor || 1));
+    sep(box);
+    line(box, `후보지 ${L} — ${k}위 · ${S.withCommas(r.score)}점`, 'accent', 'sel-title');
+    if (ui.mini) { try { ui.mini.destroy(); } catch (e) { /* 이미 닫힘 */ } ui.mini = null; }
+    // 층 전체 바닥판(사용 가능 영역)은 빼고 가게 구획만 - 큰 건물(88 × 72 m)에서 구획이 구석에 작게 남지 않게 ('보기' 줌과 같다)
+    const all = marks(L).filter(t => t.data.kind === 'interior');
+    let ids = all.filter(t => !t.data.plate).map(t => t.id);
+    if (!ids.length) ids = all.map(t => t.id);
+    if (ids.length && typeof api.miniView === 'function') {
+        const host = el('div', '', 'margin:3px 0', { 'data-site': 'mini' });
+        box.appendChild(host);
+        ui.mini = api.miniView(host, { ids, dir: 'iso', height: 240, fixed: true });
+        line(box, '미리보기 — ⤢ 크게 보면 자세히 · 배치를 고치려면 아래 [인테리어 편집]', 'muted');
+    } else if (ids.length) line(box, '미리보기는 새 엔진에서 보입니다', 'muted');
+    else line(box, `미니뷰 — 이 탭에 ${L} ${fl}층 배치가 없습니다(보기를 누르면 놓고 여기에 보임)`, 'muted');
+    const ie = button('인테리어 편집', 'ie-open', () => openInteriorTab(L), 'flex:1');
+    ie.title = '그 층만 새 탭에서 — 배치 방향 · 개수 · 분위기';
+    if (state.busy) ie.disabled = true;
+    box.appendChild(row(ie));
+    if (c.virtual) line(box, `건물 자료에 없는 건물 — 상가정보 자리에 세운 가상 상자(${S.withCommas((+c.virtual.w || 0) * (+c.virtual.d || 0))} m²)`, 'warn');
+    if (c.store) line(box, `가게(가상, ${Math.trunc(+c.store.floor || fl)}층): ${c.store.summary || ''}`);
+    else line(box, '가게 배치 없음 — ② 가게에서 분석', 'muted');
+    line(box, interiorSummary(c), 'muted', 'interior-summary');
+}
+// 개수 · 띄움 · 방 크기 · 라운지 · 분위기 (데스크탑 addInteriorControls 편집 탭 쪽) - 놓으면 그 후보지만 다시 배치
+function interiorControls(box, c) {
+    const L = c.letter, base = IL.parseConcept(conceptOf(c)), eff = S.withCustom(IL.cloneProgram(base), c.custom);
+    const slider = (key, label, v, lo, hi, dec, tip, set) => {
+        const s = el('input', '', 'flex:1', { type: 'range', min: String(lo), max: String(hi), step: dec ? '0.1' : '1', 'data-site': 'ci-' + key });
+        s.value = String(v);
+        const f = x => (dec ? (+x).toFixed(1) : String(Math.round(+x)));
+        const val = el('span', f(v), 'width:30px;text-align:right;font-size:11px');
+        s.addEventListener('input', () => { val.textContent = f(s.value); });
+        s.addEventListener('change', () => setCustom(L, cu => set(cu, dec ? Math.round(+s.value * 10) / 10 : Math.round(+s.value))));
+        const r = row(el('span', label, 'width:104px;font-size:11px'), s, val);
+        if (tip) r.title = tip;
+        if (state.busy) s.disabled = true;
+        box.appendChild(r);
+    };
+    line(box, '개수 · 띄움 — 이 후보지만 내 취향대로 (놓으면 다시 배치 · 경쟁 가게는 그대로)', 'accent');
+    if (!base.hasHall && !base.rooms.length) line(box, '가게 글에서 알아들은 홀 · 방이 없습니다 — ② 가게에서 가게 글을 고치세요', 'muted');
+    if (base.hasHall) {
+        slider('hallWant', `홀 ${base.hallUnit.name} 수`, eff.hallWant, 0, 40, 0, '0 = 들어가는 만큼 · 놓으면 다시 배치', (cu, x) => { cu.hallWant = x; });
+        slider('hallClear', '가구 사이 띄움 m', eff.hallClear, 0.4, 2.0, 1, '', (cu, x) => { cu.hallClear = x; });
+    }
+    base.rooms.forEach((r, i) => {
+        if (i < eff.rooms.length) slider('room-' + r.label, r.label + ' 수', eff.rooms[i].count, 0, 6, 0, '', (cu, x) => { cu.rooms = { ...(cu.rooms || {}), [r.label]: x }; });
+    });
+    if (eff.rooms.length) {
+        const rowD = Math.max(...eff.rooms.map(r => r.d));
+        slider('roomD', '방 깊이 m', rowD, 1.8, 6.0, 1, '', (cu, x) => { cu.roomD = x; });
+        for (const r of eff.rooms) slider('roomW-' + r.label, r.label + ' 폭 m', r.w, 1.2, 8.0, 1, '', (cu, x) => { cu.roomW = { ...(cu.roomW || {}), [r.label]: x }; });
+    }
+    const lounge = el('input', '', '', { type: 'checkbox', 'data-site': 'ci-lounge' });
+    lounge.checked = !!eff.lounge;
+    lounge.addEventListener('change', () => setCustom(L, cu => { cu.lounge = lounge.checked; }));
+    box.appendChild(row(lounge, el('span', '라운지(대기 소파)', 'font-size:11px')));
+    line(box, '분위기 — 바닥 · 벽 색');
+    const theme = el('select', '', INPUT, { 'data-site': 'ci-theme' });
+    for (const [v, name] of IL.themeOptions()) { const o = el('option', name); o.value = v; theme.appendChild(o); }
+    theme.value = eff.theme || '';
+    theme.addEventListener('change', () => setCustom(L, cu => { if (theme.value) cu.theme = theme.value; else delete cu.theme; }));
+    box.appendChild(row(theme));
+    // 데스크탑에서 손으로 고친 가구(가져온 목록) - 웹은 끌어 옮기기가 아직 없어 풀기만
+    const fl = String(Math.max(1, Math.trunc(+c.floor || 1)));
+    const pins = c.custom && c.custom.pins && c.custom.pins[fl] ? Object.keys(c.custom.pins[fl]).length : 0;
+    if (pins) {
+        line(box, `${fl}층 손으로 고친 가구 ${pins}개(데스크탑) — 값을 바꿔 다시 배치해도 남습니다`);
+        box.appendChild(row(button('고정 모두 풀기', 'ci-unpin', () => setCustom(L, cu => { if (cu.pins) { delete cu.pins[fl]; if (!Object.keys(cu.pins).length) delete cu.pins; } }))));
+    }
+    const reset = button('가게 글대로 되돌리기', 'ci-reset', () => setCustom(L, cu => (cu.variants ? { variants: cu.variants } : {})));
+    if (!c.custom || state.busy) reset.disabled = true;
+    box.appendChild(row(reset));
+}
+// 통로 검사 - 저장한 배치 평면으로 (데스크탑 addAisleRows)
+function aisleRows(box, c) {
+    line(box, '통로 — 입구에서 걸어 닿기 (60 cm 길도 없음 = 막힘 · 80 cm 미만으로만 = 좁음) · 기구 사이 틈', 'accent');
+    if (!c.store || !c.store.plan) { line(box, '배치가 놓인 뒤에 봅니다', 'muted'); return; }
+    const fp = IL.planFromJson(c.store.plan);
+    const base = S.withCustom(IL.cloneProgram(IL.parseConcept(conceptOf(c))), c.custom);
+    const pf = c.custom && c.custom.pins ? c.custom.pins[String(Math.max(1, Math.trunc(+c.floor || 1)))] : null;
+    if (fp.ok && pf) IL.applyPins(fp, IL.pinsFromJson(pf), base.hasHall ? base.hallUnit.name : '');
+    const r = IL.checkAisles(fp, base.hasHall ? base.hallUnit.name : '');
+    const list = v => v.slice(0, 6).join(', ') + (v.length > 6 ? ` 외 ${v.length - 6}개` : '');
+    if (!r.checked) line(box, r.entryOk ? '구획이 너무 넓어 건너뜁니다' : '입구 둘레에 설 자리가 없습니다 — 입구 쪽 가구를 비우세요', r.entryOk ? 'muted' : 'warn', 'aisle');
+    else if (!r.blocked.length && !r.narrow.length && !r.tight.length) line(box, '모든 가구에 걸어서 닿고, 기구 사이도 60 cm 이상입니다', 'ok', 'aisle');
+    else {
+        if (r.blocked.length) line(box, `막힘 ${r.blocked.length}개: ${list(r.blocked)}`, 'warn', 'aisle');
+        if (r.narrow.length) line(box, `좁음 ${r.narrow.length}개: ${list(r.narrow)}`, 'muted');
+        if (r.tight.length) line(box, `틈 60 cm 미만 ${r.tight.length}곳: ${list(r.tight.map((p, i) => `${p[0]}–${p[1]} ${Math.round(r.tightGap[i] * 100)} cm`))}`, 'warn');
+        if (!r.blocked.length && !r.narrow.length) line(box, '걸어서는 모든 가구에 닿습니다', 'muted');
+    }
+}
+// 배치안 칸 (데스크탑 addVariantRows)
+function variantRows(box, c) {
+    line(box, '배치안 — 지금 배치를 안으로 남겨 두고 바꿔 가며 견주기', 'accent');
+    const vs = c.custom && c.custom.variants && typeof c.custom.variants === 'object' ? c.custom.variants : {};
+    const now = JSON.stringify(customCore(c.custom)), fl = Math.max(1, Math.trunc(+c.floor || 1));
+    const names = Object.keys(vs);
+    names.forEach((name, k) => {
+        const v = vs[name], cur = JSON.stringify(v.custom || {}) === now;
+        line(box, `${name}${cur ? ' (지금)' : ''} — ${S.customText(v.custom, fl)} → ${v.summary || ''}`, cur ? 'ok' : 'muted');
+        const ld = button('불러오기', 'var-load-' + k, () => variantLoad(c.letter, name), 'font-size:11px;padding:0 6px');
+        if (cur || state.busy) ld.disabled = true;
+        box.appendChild(row(ld, button('지우기', 'var-del-' + k, () => variantDelete(c.letter, name), 'font-size:11px;padding:0 6px')));
+    });
+    if (!names.length) line(box, '남긴 안이 없습니다', 'muted');
+    if (names.length < 6) {
+        const sv = button('새 안으로 남기기', 'var-save', () => variantSave(c.letter));
+        sv.title = `지금 배치를 안 ${names.length + 1} 로 남김 — 값을 바꿔 본 뒤 불러오기로 돌아옴`;
+        if (!c.store || !c.store.plan || state.busy) sv.disabled = true;
+        box.appendChild(row(sv));
+    }
+}
+// 인테리어 편집 탭 패널 (데스크탑 addEditPanel)
+function editPanel(box, et) {
+    const c = loadCandidates().find(x => x.letter === et.letter);
+    if (!c) { line(box, `이 탭의 후보지 ${et.letter} 가 목록에 없습니다`, 'warn'); return; }
+    ui.sel = et.letter;
+    line(box, `인테리어 편집 — ${et.letter} ${et.floor}층 · ${S.addressWithFloor(c)}`, 'accent', 'edit-title');
+    const back = button('← 상권 화면으로', 'ie-back', () => backFromEdit(), 'flex:1');
+    back.title = (et.from ? et.from + ' 탭으로 — ' : '') + '고친 배치가 상권 화면 건물 안에도 그대로';
+    box.appendChild(row(back));
+    if (c.store) line(box, c.store.summary || '', 'muted', 'edit-summary');
+    sep(box);
+    const o = c.custom && c.custom.orient && typeof c.custom.orient === 'object' ? c.custom.orient : null;
+    const entry = o && typeof o.entry === 'number' ? o.entry : -1, flip = !!(o && o.flip === true), hall = o && typeof o.hall === 'number' ? o.hall : 0;
+    line(box, '배치 방향', 'accent');
+    line(box, `입구: ${entry >= 0 && entry <= 3 ? SIDE_NAME[entry] : '자동(짧은 변 ①)'} · 방 줄: ${flip ? '반대쪽' : '기본'} · 홀 기구: ${hall === 1 ? '안쪽으로 길게' : hall === 2 ? '입구와 나란히' : '자동'}`, 'muted', 'orient');
+    const rot = button('입구 다음 변으로', 'ie-rot', () => {
+        const nx = [3, 2, 0, 1][Math.max(0, entry) & 3];   // 짧은①→긴②→짧은②→긴①→짧은① (시계 방향으로 한 변씩)
+        say(`[인테리어] 입구 = ${SIDE_NAME[nx]}`);
+        setOrient(et.letter, oo => { if (nx === 0) delete oo.entry; else oo.entry = nx; });
+    });
+    if (state.busy) rot.disabled = true;
+    box.appendChild(row(rot));
+    const fc = el('input', '', '', { type: 'checkbox', 'data-site': 'ie-flip' });
+    fc.checked = flip;
+    fc.addEventListener('change', () => setOrient(et.letter, oo => { if (fc.checked) oo.flip = true; else delete oo.flip; }));
+    box.appendChild(row(fc, el('span', '방 줄을 반대쪽 벽으로', 'font-size:11px')));
+    const hs = el('select', '', INPUT, { 'data-site': 'ie-hall' });
+    ['자동', '안쪽으로 길게', '입구와 나란히'].forEach((t, i) => { const op = el('option', t); op.value = String(i); hs.appendChild(op); });
+    hs.value = String(hall);
+    hs.addEventListener('change', () => setOrient(et.letter, oo => { const h = +hs.value | 0; if (h === 0) delete oo.hall; else oo.hall = h; }));
+    box.appendChild(row(el('span', '홀 기구 방향', 'font-size:11px'), hs));
+    if (o) box.appendChild(row(button('방향 자동으로', 'ie-orient-reset', () => setOrient(et.letter, oo => { for (const k of Object.keys(oo)) delete oo[k]; }))));
+    sep(box);
+    interiorControls(box, c);
+    sep(box);
+    aisleRows(box, c);
+    sep(box);
+    variantRows(box, c);
+    sep(box);
+    box.appendChild(row(button('위에서 보기', 'ie-top', () => editView('top'), 'flex:1'), button('비스듬히 보기', 'ie-iso', () => editView('iso'), 'flex:1')));
+    line(box, '가구 끌어 옮기기 · 우클릭(돌리기 · 빼기 · 복제) · 입구 벽 누르기 · 가구 넣기는 웹에 아직 없습니다', 'muted');
+}
 function viewCandidate(c) {
+    ui.sel = c.letter;
     const lat = c.lat, lon = c.lon;
     let ll = null;
     if (typeof lat === 'number' && typeof lon === 'number') ll = [lat, lon];
@@ -1376,8 +1780,8 @@ function viewCandidate(c) {
         if (ui.map ? ui.map.checked : true) await raiseMap(ll[0], ll[1], Math.max(500, +c.radius || 500) + 100);
         if (Array.isArray(c.centre)) await drawRing(c.letter, [+c.centre[0], +c.centre[1]], +c.radius || 500, colorOf(c.letter));
         if (c.virtual) await drawVirtual(S.vsiteFrom(c.virtual));   // 건물 자료에 없는 후보지 - 가상 상자 (없으면 다시)
-        // 분석한 후보지인데 장면에 가구가 없으면(새로 연 페이지 · 다른 도면) 그 설정으로 다시 놓는다 (데스크탑 focusCandidate → startInterior)
-        if (c.store && !interiorIds(c.letter).length) {
+        // 분석한 후보지인데 장면에 가구가 없거나(새로 연 페이지 · 다른 도면) 편집 탭에서 고쳤으면 그 설정으로 다시 놓는다 (데스크탑 focusCandidate → startInterior · syncLayoutOnTabChange)
+        if (c.store && placedPrint(c.letter) !== layoutPrint(c)) {
             const L = await layoutCandidate(c, IL.parseConcept(c.store.concept || state.settings.concept));
             if (L.b && L.fp && L.fp.ok) await placeInterior(c, L.b, L.fp, L.floor).catch(e => say('[후보지] 가구를 못 놓음: ' + e.message));
         }
@@ -1426,6 +1830,7 @@ export function load(a) {
     return true;
 }
 export function unload() {
+    if (ui.docTimer) clearInterval(ui.docTimer);
     try { cutOff(); } catch (e) { /* 엔진이 먼저 내려갔으면 그만 */ }
     view.letter = '';
     panel = null; api = null; for (const k of Object.keys(ui)) delete ui[k]; state.tables = null; state.pop = null; }
