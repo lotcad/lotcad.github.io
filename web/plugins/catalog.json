@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "plugins": [
+    {
+      "id": "site",
+      "title": "상권 분석",
+      "group": "분석",
+      "icon": "◎",
+      "tip": "후보지 둘레의 건물 · 가게 · 주민으로 상권을 비교 (SitePlugin 웹판)",
+      "name": "SitePlugin",
+      "url": "site/site_plugin.js",
+      "command": "site",
+      "status": "soon",
+      "soon": "상권 분석 웹판은 준비 중입니다. 데스크탑 LotCAD 의 SitePlugin 을 웹으로 옮기고 있습니다."
+    }
+  ]
+}
