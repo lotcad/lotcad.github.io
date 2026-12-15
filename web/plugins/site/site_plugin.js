@@ -574,7 +574,9 @@ export function focusInterior(letter) {
         for (const t of marks(letter)) {
             if (t.data.kind !== 'pin') continue;
             const o = api.object(t.id), base = o && o.transform ? o.transform.position[2] : 0;   // 기둥은 땅 위에 서 있다
-            api.replaceMesh(t.id, pinShape(Math.max(0.1, floorZ - base - 0.15)));
+            // 그 자리 땅이 바닥보다 높으면(비탈) 땅 밑으로 - 바닥 위에 납작한 판이 남지 않게
+            const top = floorZ - base - 0.15;
+            api.replaceMesh(t.id, top > 0.1 ? pinShape(top) : pinShape(top, top - 0.1));
             if (!view.lowPins.includes(t.id)) view.lowPins.push(t.id);
         }
     } else cutOff();
@@ -602,6 +604,17 @@ export function interiorFloorZ(letter) {
     for (const id of interiorIds(letter)) { const o = api.object(id); if (o && o.bounds) z = Math.min(z, o.bounds.min[2]); }
     return Number.isFinite(z) ? z : null;
 }
+// 그 후보지 가구를 담는 상자 {min, max} (도면 m · 시험)
+export function interiorBounds(letter) {
+    let lo = null, hi = null;
+    for (const id of interiorIds(letter)) {
+        const o = api.object(id);
+        if (!o || !o.bounds) continue;
+        lo = lo ? lo.map((v, k) => Math.min(v, o.bounds.min[k])) : o.bounds.min.slice();
+        hi = hi ? hi.map((v, k) => Math.max(v, o.bounds.max[k])) : o.bounds.max.slice();
+    }
+    return lo ? { min: lo, max: hi } : null;
+}
 // 장면 도로 [{id, cls}] (시험)
 export function sceneRoads() { return marks('').filter(t => t.data.kind === 'road').map(t => { const o = api.object(t.id); return { id: t.id, cls: t.data.cls, layer: o ? o.layer : '' }; }); }
 export function removeMarks(letter) {
@@ -610,9 +623,9 @@ export function removeMarks(letter) {
 }
 // 후보지 기둥 - 5 × 5 m, 높이 H (객체 자리 = 후보지 가운데 바닥)
 const PIN_H = 60;
-function pinShape(H) {
+function pinShape(H, Z = 0) {   // 밑 Z ~ 위 H (객체 자리 기준) - 잘라 보는 동안은 땅 밑으로도 내린다
     const s = 2.5;
-    return { positions: [-s, -s, 0, s, -s, 0, s, s, 0, -s, s, 0, -s, -s, H, s, -s, H, s, s, H, -s, s, H],
+    return { positions: [-s, -s, Z, s, -s, Z, s, s, Z, -s, s, Z, -s, -s, H, s, -s, H, s, s, H, -s, s, H],
              indices: [0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7, 4, 5, 6, 4, 6, 7] };
 }
 // 원 · 기둥. 땅 높이가 있으면 원은 둘레에서 가장 높은 땅 + 2 m (비탈에서 묻히지 않게), 기둥은 그 자리 땅 위 (데스크탑 ringTop · PG).
@@ -660,7 +673,12 @@ async function placeInterior(c, b, fp, floor) {
     let base = Infinity;
     for (const id of ids) { const o = api.object(id); if (o && o.bounds) base = Math.min(base, o.bounds.min[2]); }
     if (!Number.isFinite(base)) base = b.box ? await seatZ5186(b.box) : 0;
-    const floorH = H / floors, z0 = base + (Math.min(floor, floors) - 1) * floorH + 0.05;
+    const floorH = H / floors;
+    let z0 = base + (Math.min(floor, floors) - 1) * floorH + 0.05;
+    // 비탈: 엔진은 건물을 가장 낮은 모서리 땅에 앉혀 오르막 쪽 땅이 낮은 층 바닥보다 높다 (역삼동 737 1층 - 바닥 42.9 m, 구획 밑 땅 46.5 m).
+    // 가게 구획(층 전체 바닥판 빼고) 밑 땅이 바닥보다 높으면 바닥을 그 땅 위로 올린다 - 가구가 땅에 묻히지 않게
+    const lift = await groundUnder(fp);
+    if (lift !== null && lift + 0.15 > z0) z0 = lift + 0.15;
     const groups = new Map();
     for (const box of fp.boxes) {
         if (box.cat === 'text') continue;
@@ -692,6 +710,21 @@ async function placeInterior(c, b, fp, floor) {
     });
     // 그 건물은 반투명 (장면에 있으면)
     if (ids.length) api.actions([{ type: 'edit_selected', op: 'set', ids, key: 'opacity', value: 0.3 }, { type: 'edit_selected', op: 'deselect' }]);
+}
+// 가게 구획(가구 · 방 · 벽, 층 전체 바닥판은 빼고) 밑 땅의 가장 높은 곳 - 땅 자료가 없으면 null.
+// 엔진 땅 면은 1초 격자 삼각형이라 구획 안의 가장 높은 곳은 가장자리 · 모서리에 온다 - 5 × 5 점이면 된다
+async function groundUnder(fp) {
+    let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+    for (const bx of fp.boxes) {
+        if (bx.cat === 'text' || (bx.cat === 'floor' && bx.label === '사용 가능 영역')) continue;
+        u0 = Math.min(u0, bx.u - bx.w / 2); u1 = Math.max(u1, bx.u + bx.w / 2);
+        v0 = Math.min(v0, bx.v - bx.d / 2); v1 = Math.max(v1, bx.v + bx.d / 2);
+    }
+    if (!Number.isFinite(u0)) return null;
+    const pts = [];
+    for (let i = 0; i <= 4; ++i) for (let j = 0; j <= 4; ++j) pts.push(IL.toFile(fp, u0 + (u1 - u0) * i / 4, v0 + (v1 - v0) * j / 4));
+    const g = await groundZ5186(pts);
+    return g.ok ? Math.max(...g.z) : null;
 }
 // 가상 상자 (데스크탑 placeVirtualSite - 주황 반투명 상자, 층수 × 3.5 m). 딱지 sitemark kind 'vsite', letter '' · key
 function vsiteIds(keys) {
