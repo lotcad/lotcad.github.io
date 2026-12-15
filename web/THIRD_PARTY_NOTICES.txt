@@ -48,6 +48,20 @@ LotCAD 웹 판은 아래 오픈소스 소프트웨어를 포함합니다. 각 �
     © 2017, Cesium. The Cesium logo on the truck is a trademark of Cesium.
     License: Creative Commons Attribution 4.0 International (CC BY 4.0) — https://creativecommons.org/licenses/by/4.0/
 
+Map data / 지도 자료 (geotiles/ — the Gangnam sample used by the geo command and plugins)
+------------------------------------------------------------------------
+* Ground height (geotiles/ground — 땅 높이): produced using Copernicus WorldDEM-30
+    © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS
+    by the European Union and ESA; all rights reserved.
+    The organisations in charge of the Copernicus programme by law or by delegation do not incur any
+    liability for any use of the Copernicus WorldDEM-30.
+    Modified: resampled to 1" / 5" cells and building tops lowered to the ground around them.
+* Roads, railways, water (geotiles/roads · railways · water): © OpenStreetMap contributors
+    License: Open Database License (ODbL) 1.0 — https://www.openstreetmap.org/copyright
+* Buildings, addresses (geotiles/buildings · tables): 국토교통부 GIS건물통합정보 (국가공간정보포털)
+* Shops (geotiles/shops): 소상공인시장진흥공단 상가(상권)정보 (공공데이터포털)
+* Population (geotiles/tables/population): 행정안전부 법정동별 주민등록 인구 (공공데이터포털)
+
 ========================================================================
 MIT License — applies to: ACadSharp, ufbx, miniz, Emscripten, emdawnwebgpu
 ========================================================================
