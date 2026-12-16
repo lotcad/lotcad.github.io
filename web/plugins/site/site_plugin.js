@@ -224,7 +224,7 @@ export function saveCandidate(pick) {
     say(`[주변] 후보지 ${letter} — ${S.addressWithFloor(v)} · 고객 ${idx.length}곳 · 추정 ${S.withCommas(v.people)}명 — 후보지 목록에 ${at >= 0 ? '고침' : '더함'}`);
     removeMarks('_');
     drawRing(letter, ar.centre, ar.radius, colorOf(letter)).catch(e => say('[주변] 원을 못 그림: ' + e.message));
-    ui.tab = 'sites';
+    ui.tab = 'store';   // ① 저장하면 ② 가게로 - 할 가게를 적고 분석해야 ③ 순위가 나온다
     return v;
 }
 
@@ -251,6 +251,7 @@ export function analyze(only) {
         const cands = loadCandidates();
         if (!cands.length) { say('[가게] 후보지가 없습니다 — 주소로 찾고 주변 고객을 골라 저장하면 생깁니다'); return null; }
         const st = state.settings;
+        if (!st.concept.trim()) { say('[가게] 할 가게를 먼저 적으세요 — ② 가게 탭 맨 위 칸 (예: 국밥)'); return null; }
         const prog = IL.parseConcept(st.concept);
         const classes = S.competitorClassesFor(prog, st);
         const lines = [];
@@ -395,10 +396,13 @@ function roadWidthScale(r) { return Math.max(1, r / 2500); }
 const roadSeen = new Set();
 // opt.detail = [[x, y, r], …] (도면 m) - 넓은 지도에서 그 원 안은 골목까지 (데스크탑 RoadDetail: 후보지 원 + 100 m).
 // 돌려줌 {km, meshes, ground, names}: names = 큰길(종류 0~3) 이름마다 {name, cls, len, best, mx, my, ang} (도면 m, 범위 80 % 안 선분만)
-async function drawRoads(lat, lon, radius, opt = {}) {
+async function drawRoads(lat, lon, radius, opt = {}) { return makeRoads(await prepRoads(lat, lon, radius, opt)); }
+// 읽기 · 땅 높이까지 (물체는 안 만든다) - 후보지 지도는 이것을 엔진이 건물을 세우기 전에 한다:
+// 건물 수만 동이 선 장면은 한 장 그리는 데 오래 걸려 그 사이에 끼는 타일 받기 · 풀기가 수십 배 느려진다
+async function prepRoads(lat, lon, radius, opt = {}) {
     ensureOrigin(lat, lon);
     const c = api.geo.toDrawing(lat, lon);
-    if (!c) return { km: 0, meshes: 0 };
+    if (!c) return { km: 0, meshes: 0, none: true };
     if (!marks('').some(t => t.data.kind === 'road')) roadSeen.clear();
     const q = await api.geo.query({ layer: 'roads', lat, lon, radius, rule: 'any', fields: ['fclass', 'tunnel', 'osm_id', 'name'], drawing: true });
     const maxCls = roadMaxClass(radius), cut = radius * radius, detail = opt.detail || [];
@@ -449,12 +453,19 @@ async function drawRoads(lat, lon, radius, opt = {}) {
             end();
         });
     }
-    if (!nPts) return { km, meshes: 0, names: [...names.values()] };
+    if (!nPts) return { km, meshes: 0, names: [...names.values()], none: true };
     // 2) 모든 점의 땅 높이를 한 번에
     const ll = new Float64Array(nPts * 2);
     let at = 0;
     for (const list of runs) for (const run of list) for (let i = 0; i < run.length; i += 4) { ll[at++] = run[i + 2]; ll[at++] = run[i + 3]; }
     const g = await groundZ(ll);
+    return { km, nPts, runs, g, maxCls, radius, names: [...names.values()] };
+}
+function makeRoads(p) {
+    if (p.none) return { km: p.km, meshes: 0, names: p.names || [] };
+    const { km, runs, maxCls, radius } = p;
+    // 읽은 뒤 엔진이 평지로 세웠으면(땅 자료 없음 · 칸이 너무 많음) 도로도 평지에
+    const g = flatGround && p.g.ok ? { z: new Float64Array(p.g.z.length), ok: false } : p.g;
     const lift = g.ok ? 1.0 : 0.0;
     // 3) 종류마다 띠 - 이어진 run 은 꺾인 곳을 맞댄 띠 하나로 (선분마다 따로 깐 사각형이면 엔진 모서리 선(모서리 보기)이
     //    선분 끝마다 길을 가로질러 그어진다. 띠면 길 양쪽 가장자리와 띠 끝만 선이 된다)
@@ -509,7 +520,7 @@ async function drawRoads(lat, lon, radius, opt = {}) {
             api.actions([{ type: 'edit_selected', op: 'set', ids: made, key: 'layer', value: '도로' }, { type: 'edit_selected', op: 'deselect' }]);
         }
     });
-    return { km, meshes, ground: g.ok, names: [...names.values()] };
+    return { km, meshes, ground: g.ok, names: p.names };
 }
 // 장면에서 A1 들의 건물 (도면 점 (x, y) 둘레 r m 안만 열어 본다)
 function sceneBuildings(a1s, lat, lon, r = 150) {
@@ -1353,13 +1364,31 @@ async function placeMap(sites, area) {
     const t0 = performance.now();
     const [alon, alat] = S.to4326(area.cx, area.cy);
     api.geo.setOrigin(alat, alon);
+    // 자료 읽기는 모두 엔진이 건물을 세우기 전에 - 건물 수만 동이 선 장면은 한 장 그리는 데 오래 걸려
+    // 그 사이에 끼는 타일 받기 · 풀기가 수십 배 느려진다 (빈 장면 0.2초 → 12~18초)
+    flatGround = false;
+    const nearOf = m => { const d = toDrawing5186([[m.cx, m.cy]]); return d ? [d[0], d[1]] : [0, 0]; };
+    // 땅 높이 - 지도 범위 + 둘레(제목 · 축척 · 이름표 자리)
+    let gs = await groundSampler(area.cx, area.cy, area.r + Math.max(1500, area.r * 0.3));
+    // 도로 - 범위 전체(넓을수록 큰길만), 후보지 원 + 100 m 안은 골목까지 (읽기만, 만들기는 아래 4)
+    let roadPrep = null;
+    try { roadPrep = await prepRoads(alat, alon, area.r, { detail: sites.map(m => { const d = nearOf(m); return [d[0], d[1], m.radius + 100]; }) }); }
+    catch (e) { say('[지도] 도로를 못 읽음 — ' + e.message); }
+    // 후보지마다 둘레 건물 (큰 고객 이름표 자리 · 층수)
+    const nearB = [];
+    for (const m of sites) {
+        try { nearB.push((await S.buildingsWithin(api.geo, m.cx, m.cy, m.radius)).buildings); }
+        catch (e) { nearB.push([]); say(`  ${m.letter}: 둘레 건물을 못 읽음 — ${e.message}`); }
+    }
+    // 아파트 단지 - 범위 안 공동주택을 (법정동, 이름 띄어쓰기 뺀 것)으로 묶어 연면적 8,000 m² 넘는 것
+    let apts = [];
+    try { apts = await apartmentsWithin(area); } catch (e) { say('[지도] 아파트 단지를 못 읽음 — ' + e.message); }
     // 1) 실제 건물 - 엔진 geo (땅 면 · 땅에 앉힌 건물 · 용도 색)
     let built = null;
-    flatGround = false;
     try { built = await api.geo.build(alat, alon, area.r, area.r > 9000); flatGround = !!built.groundError; }
     catch (e) { say('[지도] 건물 - ' + e.message); }
-    // 2) 땅 높이 - 지도 범위 + 둘레(제목 · 축척 · 이름표 자리)
-    const gs = await groundSampler(area.cx, area.cy, area.r + Math.max(1500, area.r * 0.3));
+    // 2) 엔진이 평지로 세웠으면(땅 자료 없음 · 칸이 너무 많음) 플러그인도 평지에
+    if (flatGround) gs = null;
     const grd = !!gs;
     const G = (x, y) => (gs ? gs.at(x, y) : 0);
     const ringTop = (cx, cy, r) => {
@@ -1400,19 +1429,9 @@ async function placeMap(sites, area) {
         api.actions([{ type: 'edit_selected', op: 'set', ids: g.ids, key: 'color', value: g.col }, { type: 'edit_selected', op: 'deselect' }]);
         for (const id of g.ids) api.setTag(id, 'map', { letter: g.letter, building: true });
     }
-    // 4) 도로 - 범위 전체(넓을수록 큰길만), 후보지 원 + 100 m 안은 골목까지
+    // 4) 도로 - 위에서 읽은 것으로 띠 메시 (종류마다 하나)
     let roads = { km: 0, meshes: 0, names: [] };
-    try { roads = await drawRoads(alat, alon, area.r, { detail: sites.map(m => { const d = D(m.cx, m.cy); return [d[0], d[1], m.radius + 100]; }) }); }
-    catch (e) { say('[지도] 도로를 못 읽음 — ' + e.message); }
-    // 5) 후보지마다 둘레 건물 (큰 고객 이름표 자리 · 층수)
-    const nearB = [];
-    for (const m of sites) {
-        try { nearB.push((await S.buildingsWithin(api.geo, m.cx, m.cy, m.radius)).buildings); }
-        catch (e) { nearB.push([]); say(`  ${m.letter}: 둘레 건물을 못 읽음 — ${e.message}`); }
-    }
-    // 6) 아파트 단지 - 범위 안 공동주택을 (법정동, 이름 띄어쓰기 뺀 것)으로 묶어 연면적 8,000 m² 넘는 것
-    let apts = [];
-    try { apts = await apartmentsWithin(area); } catch (e) { say('[지도] 아파트 단지를 못 읽음 — ' + e.message); }
+    if (roadPrep) try { roads = makeRoads(roadPrep); } catch (e) { say('[지도] 도로 - ' + e.message); }
     // 7) 그리기 - 한 번에 되돌리기
     const layerIds = new Map([[MAP_LAYER, []], [MAP_DECO, []], [MAP_ROADNAME, []]]);
     const frame = [], spheres = [];
@@ -1429,6 +1448,15 @@ async function placeMap(sites, area) {
         const d = D(x, y);
         const zz = zAbs !== undefined ? zAbs : z + G(x, y) + (grd ? 3 : 0);
         return finish(api.createText({ text: s, position: [d[0], d[1], zz], height: h, color: col }), letter, deco);
+    };
+    // 글 바탕판 - 글 상자(5186 m: 왼쪽 아래 x, y · 폭 w · 높이 h)보다 조금 크게, z 높이에 어두운 판 (누르면 그 후보지)
+    const plate = (x, y, w, h, z, letter) => {
+        const pad = h * 0.18;
+        const d = toDrawing5186([[x - pad, y - pad], [x + w + pad, y - pad], [x + w + pad, y + h + pad], [x - pad, y + h + pad]]);
+        if (!d) return -1;
+        const id = finish(api.createMesh({ positions: [d[0], d[1], z, d[2], d[3], z, d[4], d[5], z, d[6], d[7], z], indices: [0, 1, 2, 0, 2, 3], color: [0.07, 0.07, 0.09] }), letter, false);
+        if (id >= 0) api.setTag(id, 'map', { letter, kind: 'plate' });
+        return id;
     };
     const poly = (pts5186, zs, col, letter, deco, closed) => {
         const d = toDrawing5186(pts5186);
@@ -1507,11 +1535,16 @@ async function placeMap(sites, area) {
             const c = D(m.cx, m.cy);
             const head = finish(api.createMesh({ ...sphereMesh(pinR * 1.6), color: col, position: [c[0], c[1], gz + pinH] }), m.letter, false);
             if (head >= 0) { api.setTag(head, 'map', { letter: m.letter, kind: 'pin' }); frame.push(head); spheres.push(head); }
-            // 이름표는 원 오른쪽 바깥(건물과 안 겹치게) + 핀 머리 옆에 글자 하나
-            text(m.cx + m.radius + txt * 0.4, m.cy + txt * 0.1, 0, `${m.rank}위 ${m.letter} · ${S.withCommas(m.score)}점`, txt * 1.6, col, m.letter);
-            text(m.cx + m.radius + txt * 0.4, m.cy - txt * 0.9, 0, `${m.label} · 표적 ${S.withCommas(m.target)}명 · 반경 ${kmText(m.radius)}`, txt * 0.6, [0.85, 0.85, 0.90], m.letter);
-            text(m.cx + pinR * 2.2, m.cy + pinR, pinH, m.letter, txt, col, m.letter);
-            taken.push([m.cx + m.radius + txt * 0.4, m.cy - txt * 0.9, m.cx + m.radius + txt * 0.4 + txt * 14, m.cy + txt * 1.7]);
+            // 이름표는 원 오른쪽 바깥(건물과 안 겹치게) + 핀 머리 옆에 글자 하나.
+            // 땅 위에 두면 빽빽한 건물에 가려 안 보인다 - 핀 머리 높이(건물보다 위)에 띄우고 어두운 바탕판을 깐다
+            const zTop = gz + pinH, zPlate = zTop - Math.max(5, txt * 0.08), lx = m.cx + m.radius + txt * 0.4;   // 판은 글보다 넉넉히 아래 (1 m 면 멀리서 깊이가 겹쳐 판이 글을 덮는다)
+            const head1 = `${m.rank}위 ${m.letter} · ${S.withCommas(m.score)}점`, head2 = `${m.label} · 표적 ${S.withCommas(m.target)}명 · 반경 ${kmText(m.radius)}`;
+            plate(lx, m.cy - txt * 0.9, Math.max(textW(head1, txt * 1.6), textW(head2, txt * 0.6)), txt * 2.7, zPlate, m.letter);
+            text(lx, m.cy + txt * 0.1, 0, head1, txt * 1.6, col, m.letter, false, zTop);
+            text(lx, m.cy - txt * 0.9, 0, head2, txt * 0.6, [0.92, 0.92, 0.96], m.letter, false, zTop);
+            plate(m.cx + pinR * 2.2, m.cy + pinR, textW(m.letter, txt * 1.6), txt * 1.6, zPlate, m.letter);
+            text(m.cx + pinR * 2.2, m.cy + pinR, 0, m.letter, txt * 1.6, col, m.letter, false, zTop);
+            taken.push([lx, m.cy - txt * 0.9, lx + txt * 14, m.cy + txt * 1.7]);
         });
         // 아파트 단지 이름 - 후보지 원 안 단지 먼저, 그다음 큰 단지부터 · 겹치면 건너뜀 · 최대 40곳
         {
@@ -1751,9 +1784,9 @@ function findTab(box) {
 function storeTab(box) {
     const st = state.settings;
     box.appendChild(el('div', '할 가게 (모든 후보지에 같이 · 인테리어 배치 설정표)', 'font-size:11px;opacity:.8'));
-    const ta = el('textarea', '', INPUT + ';width:100%;height:54px;resize:vertical', { 'data-site': 'concept' });
+    const ta = el('textarea', '', INPUT + ';width:100%;height:54px;resize:vertical', { 'data-site': 'concept', placeholder: '할 가게를 적으세요 (예: 국밥)' });
     ta.value = st.concept;
-    ta.addEventListener('change', () => { if (ta.value.trim()) { st.concept = ta.value.trim(); saveSettings(); refresh(); } });
+    ta.addEventListener('change', () => { st.concept = ta.value.trim(); saveSettings(); refresh(); });
     box.appendChild(ta);
     const prog = IL.parseConcept(st.concept);
     const parts = [];
@@ -1762,7 +1795,7 @@ function storeTab(box) {
     if (prog.lounge) parts.push('라운지');
     if (prog.kitchen > 0) parts.push('주방 ' + S.lround(prog.kitchen * 100) + ' %');
     parts.push(prog.counter.name);
-    box.appendChild(el('div', '설정표(낱말 표): ' + parts.join(' · '), 'font-size:11px;color:#9cdcfe;margin:2px 0', { 'data-site': 'program' }));
+    box.appendChild(el('div', st.concept ? '설정표(낱말 표): ' + parts.join(' · ') : '설정표(낱말 표): (할 가게를 적으면 나옵니다)', 'font-size:11px;color:#9cdcfe;margin:2px 0', { 'data-site': 'program' }));
     const ind = el('input', '', INPUT + ';flex:1', { 'data-site': 'industry', placeholder: '비우면 가게 글에서 알아봄' });
     ind.value = st.industry;
     const choices = el('div', '', 'display:flex;flex-wrap:wrap;gap:3px;margin:2px 0');
