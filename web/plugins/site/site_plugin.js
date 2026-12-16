@@ -1011,6 +1011,7 @@ export function variantDelete(letter, name) {
 // 1위에서 거리 · 대기업 사업장 · 축척 막대 · 제목. 꾸밈 글 · 선과 도로 이름은 잠긴 도면층 (누름은 아래 건물 · 핀이 받는다).
 // 바뀐 후보지가 없으면 다시 만들지 않고 만든 지도 탭으로. 딱지는 데스크탑과 같은 'map' {letter, …}
 const MAP_TITLE = '후보지 지도', MAP_LAYER = '후보지 지도', MAP_DECO = '후보지 지도 · 글', MAP_ROADNAME = '도로 이름', GROUND_LAYER = '땅 높이';
+const MAP_RANK = '후보지 순위';   // 순위 · 점수 이름표와 바탕판, 핀 옆 글자 - 따로 껐다 켜게
 const MAP_OPEN_MAX = 5000, MAP_MARGIN = 1000;
 const RANK_COL = [[0.95, 0.68, 0.10], [0.20, 0.55, 0.95], [0.30, 0.72, 0.38], [0.90, 0.35, 0.35], [0.62, 0.45, 0.88], [0.15, 0.70, 0.72]];
 function rankColor(rank) { return RANK_COL[(Math.max(rank, 1) - 1) % 6]; }
@@ -1442,20 +1443,28 @@ async function placeMap(sites, area) {
     let roads = { km: 0, meshes: 0, names: [] };
     if (roadPrep) try { roads = makeRoads(roadPrep); } catch (e) { say('[지도] 도로 - ' + e.message); }
     // 7) 그리기 - 한 번에 되돌리기
-    const layerIds = new Map([[MAP_LAYER, []], [MAP_DECO, []], [MAP_ROADNAME, []]]);
-    const frame = [], spheres = [];
+    const layerIds = new Map([[MAP_LAYER, []], [MAP_DECO, []], [MAP_ROADNAME, []], [MAP_RANK, []]]);
+    const frame = [], spheres = [], plates = [];
     let count = 0;
     const finish = (id, letter, deco, extra) => {
         if (id < 0) return -1;
-        layerIds.get(deco ? MAP_DECO : MAP_LAYER).push(id);
+        layerIds.get(deco === 'rank' ? MAP_RANK : deco ? MAP_DECO : MAP_LAYER).push(id);   // deco: false · true(잠긴 꾸밈) · 'rank'
         api.setTag(id, 'map', Object.assign({ letter }, extra || {}));
         ++count;
         return id;
     };
-    // 글 - 땅 높이가 있으면 그 자리 땅 + 3 m 위 (zAbs 를 주면 그 높이 그대로)
+    // 글 상자(5186 m) 안 가장 높은 땅 - 글 시작점 땅에만 맞추면 언덕을 넘는 부분이 땅에 묻힌다 (7 × 3 점)
+    const maxG = (x0, y0, x1, y1) => {
+        if (!gs) return 0;
+        let h = -Infinity;
+        for (let i = 0; i <= 6; ++i) for (let j = 0; j <= 2; ++j) h = Math.max(h, G(x0 + (x1 - x0) * i / 6, y0 + (y1 - y0) * j / 2));
+        return h;
+    };
+    const lift = Math.min(60, Math.max(3, txt * 0.15));   // 둘레 낮은 건물(공장 · 상가) 위로 - 평면에서 건물이 글을 덮지 않게
+    // 글 - 글이 덮는 땅 가운데 가장 높은 곳 + lift 위 (zAbs 를 주면 그 높이 그대로)
     const text = (x, y, z, s, h, col, letter, deco, zAbs) => {
         const d = D(x, y);
-        const zz = zAbs !== undefined ? zAbs : z + G(x, y) + (grd ? 3 : 0);
+        const zz = zAbs !== undefined ? zAbs : z + maxG(x, y - h * 0.3, x + textW(s, h), y + h) + lift + (grd ? 3 : 0);
         return finish(api.createText({ text: s, position: [d[0], d[1], zz], height: h, color: col }), letter, deco);
     };
     // 글 바탕판 - 글 상자(5186 m: 왼쪽 아래 x, y · 폭 w · 높이 h)보다 조금 크게, z 높이에 어두운 판 (누르면 그 후보지)
@@ -1463,8 +1472,8 @@ async function placeMap(sites, area) {
         const pad = h * 0.18;
         const d = toDrawing5186([[x - pad, y - pad], [x + w + pad, y - pad], [x + w + pad, y + h + pad], [x - pad, y + h + pad]]);
         if (!d) return -1;
-        const id = finish(api.createMesh({ positions: [d[0], d[1], z, d[2], d[3], z, d[4], d[5], z, d[6], d[7], z], indices: [0, 1, 2, 0, 2, 3], color: [0.07, 0.07, 0.09] }), letter, false);
-        if (id >= 0) api.setTag(id, 'map', { letter, kind: 'plate' });
+        const id = finish(api.createMesh({ positions: [d[0], d[1], z, d[2], d[3], z, d[4], d[5], z, d[6], d[7], z], indices: [0, 1, 2, 0, 2, 3], color: [0.07, 0.07, 0.09] }), letter, 'rank');
+        if (id >= 0) { api.setTag(id, 'map', { letter, kind: 'plate' }); plates.push(id); }
         return id;
     };
     const poly = (pts5186, zs, col, letter, deco, closed) => {
@@ -1486,8 +1495,13 @@ async function placeMap(sites, area) {
             if (ang < -1.5708) ang += Math.PI;
             const w = rh * 0.9 * S.byteLen(n.name) / 3;   // 대충 한 글자 = 3바이트 ≈ 높이 0.9
             const sx = n.mx - Math.cos(ang) * w / 2 + Math.sin(ang) * rh / 2, sy = n.my - Math.sin(ang) * w / 2 - Math.cos(ang) * rh / 2;
-            const ll = api.geo.fromDrawing(sx, sy);
-            const nz = 0.6 + (grd ? 1.5 : 0) + (gs && ll ? gs.atLL(ll[1], ll[0]) : 0);
+            // 길 방향으로 글 길이를 따라 가장 높은 땅 위 (시작점 땅만 보면 언덕에서 글이 묻힌다)
+            let gmax = -Infinity;
+            for (let i = 0; i <= 6 && gs; ++i) {
+                const p = api.geo.fromDrawing(sx + Math.cos(ang) * w * i / 6, sy + Math.sin(ang) * w * i / 6);
+                if (p) gmax = Math.max(gmax, gs.atLL(p[1], p[0]));
+            }
+            const nz = 3 + (grd ? 1.5 : 0) + (Number.isFinite(gmax) ? gmax : 0);
             const id = api.createText({ text: n.name, position: [sx, sy, nz], height: rh, color: [0.92, 0.90, 0.80], rotation: ang * 180 / Math.PI });
             if (id < 0) continue;
             layerIds.get(MAP_ROADNAME).push(id);
@@ -1546,13 +1560,16 @@ async function placeMap(sites, area) {
             if (head >= 0) { api.setTag(head, 'map', { letter: m.letter, kind: 'pin' }); frame.push(head); spheres.push(head); }
             // 이름표는 원 오른쪽 바깥(건물과 안 겹치게) + 핀 머리 옆에 글자 하나.
             // 땅 위에 두면 빽빽한 건물에 가려 안 보인다 - 핀 머리 높이(건물보다 위)에 띄우고 어두운 바탕판을 깐다
-            const zTop = gz + pinH, zPlate = zTop - Math.max(5, txt * 0.08), lx = m.cx + m.radius + txt * 0.4;   // 판은 글보다 넉넉히 아래 (1 m 면 멀리서 깊이가 겹쳐 판이 글을 덮는다)
+            const zTop = gz + pinH, zPlate = zTop - Math.max(5, txt * 0.08);   // 판은 글보다 넉넉히 아래 (1 m 면 멀리서 깊이가 겹쳐 판이 글을 덮는다)
+            // 이름표는 원 오른쪽 바깥 - 반경이 작으면 핀 옆 글자와 겹치니 그 글자 오른쪽 끝보다 더 밖에서 시작
+            const pinTextEnd = m.cx + pinR * 2.2 + textW(m.letter, txt * 1.6) + txt * 0.6;
+            const lx = Math.max(m.cx + m.radius + txt * 0.4, pinTextEnd);
             const head1 = `${m.rank}위 ${m.letter} · ${S.withCommas(m.score)}점`, head2 = `${m.label} · 표적 ${S.withCommas(m.target)}명 · 반경 ${kmText(m.radius)}`;
             plate(lx, m.cy - txt * 0.9, Math.max(textW(head1, txt * 1.6), textW(head2, txt * 0.6)), txt * 2.7, zPlate, m.letter);
-            text(lx, m.cy + txt * 0.1, 0, head1, txt * 1.6, col, m.letter, false, zTop);
-            text(lx, m.cy - txt * 0.9, 0, head2, txt * 0.6, [0.92, 0.92, 0.96], m.letter, false, zTop);
+            text(lx, m.cy + txt * 0.1, 0, head1, txt * 1.6, col, m.letter, 'rank', zTop);
+            text(lx, m.cy - txt * 0.9, 0, head2, txt * 0.6, [0.92, 0.92, 0.96], m.letter, 'rank', zTop);
             plate(m.cx + pinR * 2.2, m.cy + pinR, textW(m.letter, txt * 1.6), txt * 1.6, zPlate, m.letter);
-            text(m.cx + pinR * 2.2, m.cy + pinR, 0, m.letter, txt * 1.6, col, m.letter, false, zTop);
+            text(m.cx + pinR * 2.2, m.cy + pinR, 0, m.letter, txt * 1.6, col, m.letter, 'rank', zTop);
             taken.push([lx, m.cy - txt * 0.9, lx + txt * 14, m.cy + txt * 1.7]);
         });
         // 아파트 단지 이름 - 후보지 원 안 단지 먼저, 그다음 큰 단지부터 · 겹치면 건너뜀 · 최대 40곳
@@ -1631,6 +1648,8 @@ async function placeMap(sites, area) {
         api.actions([{ type: 'edit_selected', op: 'set', ids, key: 'layer', value: name }, { type: 'edit_selected', op: 'deselect' }]);
     }
     if (spheres.length) api.actions([{ type: 'edit_selected', op: 'set', ids: spheres, key: 'opacity', value: 0.8 }, { type: 'edit_selected', op: 'deselect' }]);
+    // 이름표 바탕판은 반투명 - 지도를 까맣게 덮지 않고 글만 또렷하게
+    if (plates.length) api.actions([{ type: 'edit_selected', op: 'set', ids: plates, key: 'opacity', value: 0.65 }, { type: 'edit_selected', op: 'deselect' }]);
     let gv = null;
     if (gs) try { gv = api.transaction('땅 색 · 등고선', () => buildGroundViews(gs, area, D, txt)); } catch (e) { say('[지도] 땅 색 - ' + e.message); }
     if (gv) applyGroundLayers();
