@@ -724,6 +724,15 @@ async function placeInterior(c, b, fp, floor) {
                 for (let k = 0; k < 4; ++k) pos.push(d[2 * k], d[2 * k + 1], zt);
                 const q = [0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7, 4, 5, 6, 4, 6, 7, 0, 3, 2, 0, 2, 1];
                 for (const v of q) idx.push(base + v);
+                // 식탁 의자 - 식탁과 한 메시 (데스크탑 site_plugin.cpp 와 같이, 색도 식탁 색)
+                for (const ch of IL.chairsOf(fp, bx)) {
+                    const cd = toXY([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([su, sv]) => IL.toFile(fp, ch.u + su * ch.w / 2, ch.v + sv * ch.d / 2)));
+                    if (!cd) continue;
+                    const cb = zb + ch.z0, ct = cb + ch.h, b0 = pos.length / 3;
+                    for (let k = 0; k < 4; ++k) pos.push(cd[2 * k], cd[2 * k + 1], cb);
+                    for (let k = 0; k < 4; ++k) pos.push(cd[2 * k], cd[2 * k + 1], ct);
+                    for (const v of q) idx.push(b0 + v);
+                }
             }
             if (!pos.length) continue;
             const id = api.createMesh({ positions: pos, indices: idx, color: g.color });
@@ -2043,7 +2052,7 @@ function aisleRows(box, c) {
     const r = IL.checkAisles(fp, base.hasHall ? base.hallUnit.name : '');
     const list = v => v.slice(0, 6).join(', ') + (v.length > 6 ? ` 외 ${v.length - 6}개` : '');
     if (!r.checked) line(box, r.entryOk ? '구획이 너무 넓어 건너뜁니다' : '입구 둘레에 설 자리가 없습니다 — 입구 쪽 가구를 비우세요', r.entryOk ? 'muted' : 'warn', 'aisle');
-    else if (!r.blocked.length && !r.narrow.length && !r.tight.length) line(box, '모든 가구에 걸어서 닿고, 기구 사이도 60 cm 이상입니다', 'ok', 'aisle');
+    else if (!r.blocked.length && !r.narrow.length && !r.tight.length) line(box, IL.hasChairs(fp) ? '모든 가구에 걸어서 닿고, 식탁 사이도 60 cm 이상입니다(의자는 빼고 잼)' : '모든 가구에 걸어서 닿고, 기구 사이도 60 cm 이상입니다', 'ok', 'aisle');
     else {
         if (r.blocked.length) line(box, `막힘 ${r.blocked.length}개: ${list(r.blocked)}`, 'warn', 'aisle');
         if (r.narrow.length) line(box, `좁음 ${r.narrow.length}개: ${list(r.narrow)}`, 'muted');

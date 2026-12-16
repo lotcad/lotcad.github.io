@@ -875,9 +875,10 @@ export function anchorOfParcel(p) {
 
 // ── 설정 (site_report.cpp loadSettings · saveSettings) ───────────────────────
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const OLD_DEFAULT_CONCEPT = '필라테스인데 방 2개를 만들어 피부관리 기기를 두고, 쉬는 공간도 같이';
 export function defaultSettings() {
     return { wTarget: 35, wComp: 20, wNear: 20, wScale: 15, ratePublic: 0.38, rateCorp: 0.30, targetRate: 0.30, joinRate: 0.02, residentRate: 1.0,
-             concept: '필라테스인데 방 2개를 만들어 피부관리 기기를 두고, 쉬는 공간도 같이', industry: '', useClaude: true, moveOnPick: true, ringWidth: 1.0, groundView: 0, contours: true,
+             concept: '', industry: '', useClaude: true, moveOnPick: true, ringWidth: 1.0, groundView: 0, contours: true,
              audience: { sex: 2, ageMin: 25, ageMax: 49 } };
 }
 export function settingsFromJson(v) {
@@ -893,7 +894,8 @@ export function settingsFromJson(v) {
     s.targetRate = clamp(num('targetRate', s.targetRate), 0, 1);
     s.joinRate = clamp(num('joinRate', s.joinRate), 0, 1);
     s.residentRate = clamp(num('residentRate', s.residentRate), 0, 1);
-    if (typeof v.concept === 'string' && v.concept) s.concept = v.concept;
+    // 예전 기본 글(필라테스 예시)은 사용자가 적은 게 아니라 저장만 된 것 - 비운다
+    if (typeof v.concept === 'string' && v.concept && v.concept !== OLD_DEFAULT_CONCEPT) s.concept = v.concept;
     s.industry = typeof v.industry === 'string' ? v.industry : '';
     if (typeof v.useClaude === 'boolean') s.useClaude = v.useClaude;
     if (typeof v.moveOnPick === 'boolean') s.moveOnPick = v.moveOnPick;

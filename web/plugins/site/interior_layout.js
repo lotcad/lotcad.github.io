@@ -953,6 +953,59 @@ export function applyTheme(fp, theme) {
     }
 }
 
+// 식탁 의자 (interior_layout.cpp chairsOf) - "N인 식탁 · 테이블" 둘레에 앉는 판 + 등받이 상자(cat 'chair', 지역 m, z0 는 식탁 바닥 기준).
+// fp.boxes 에는 넣지 않는다 - 개수 · 고정 · 통로 검사는 식탁 기준 그대로이고, 장면에서는 식탁과 한 메시(옮기면 같이)
+export function chairsOf(fp, t) {
+    const out = [];
+    if (t.cat !== 'furn') return out;
+    const m = /^([0-9]{1,2})인 /.exec(t.label || '');
+    if (!m || (!t.label.includes('식탁') && !t.label.includes('테이블'))) return out;
+    const n = parseInt(m[1], 10);
+    if (n < 1 || n > 12) return out;
+    const cw = 0.42, seatH = 0.45, backH = 0.85, backT = 0.05, reachOut = 0.36, minOut = 0.15;
+    const r = rectOf(t);
+    // 변 side(0 u-, 1 u+, 2 v-, 3 v+) 에서 바깥으로 쓸 수 있는 거리 - a0..a1 = 의자 폭 범위
+    const room = (side, a0, a1) => {
+        const alongV = side < 2;
+        let best = side === 0 ? r.u0 - fp.u0 : side === 1 ? fp.u1 - r.u1 : side === 2 ? r.v0 - fp.v0 : fp.v1 - r.v1;
+        for (const o of fp.boxes) {
+            if (o === t || !isObstacle(o) || (t.key && o.key === t.key)) continue;
+            const q = rectOf(o);
+            if ((alongV ? q.v1 : q.u1) <= a0 || (alongV ? q.v0 : q.u0) >= a1) continue;
+            const gap = side === 0 ? r.u0 - q.u1 : side === 1 ? q.u0 - r.u1 : side === 2 ? r.v0 - q.v1 : q.v0 - r.v1;
+            if (gap < -0.01) continue;   // 반대쪽이거나 겹친 것
+            best = Math.min(best, o.label === t.label ? gap / 2 : gap);   // 옆 식탁도 의자가 있으니 반씩
+        }
+        return best;
+    };
+    const chair = (side, at) => {
+        const ext = Math.min(reachOut, room(side, at - cw / 2, at + cw / 2) - 0.02);
+        if (ext < minOut) return;
+        // 바깥 끝에서 안으로 cw - 나머지는 식탁 밑
+        const edge = side === 0 ? r.u0 : side === 1 ? r.u1 : side === 2 ? r.v0 : r.v1, s = side % 2 ? 1 : -1;
+        const tip = edge + s * ext, root = tip - s * cw, back = tip - s * backT;
+        const add = (x0, x1, z0, h) => {
+            const mid = 0.5 * (x0 + x1), len = Math.abs(x1 - x0);
+            out.push({ cat: 'chair', label: '의자', u: side < 2 ? mid : at, v: side < 2 ? at : mid, w: side < 2 ? len : cw, d: side < 2 ? cw : len, z0, h, color: t.color });
+        };
+        add(root, tip, 0, seatH);
+        add(back, tip, seatH, backH - seatH);
+    };
+    const square = Math.abs(t.w - t.d) < 0.15 * Math.max(t.w, t.d);
+    if (square && n === 4) {
+        for (let s = 0; s < 4; ++s) chair(s, s < 2 ? t.v : t.u);
+        return out;
+    }
+    const longU = t.w >= t.d;
+    const L = longU ? t.w : t.d, c = longU ? t.u : t.v;
+    for (let k = 0; k < 2; ++k) {
+        const per = Math.min(k ? Math.floor(n / 2) : n - Math.floor(n / 2), Math.max(1, Math.floor(L / (cw + 0.05))));
+        for (let i = 0; i < per; ++i) chair((longU ? 2 : 0) + k, c - L / 2 + L * (i + 0.5) / per);
+    }
+    return out;
+}
+export function hasChairs(fp) { return fp.boxes.some(b => chairsOf(fp, b).length > 0); }
+
 // 통로 검사 - 5 cm 격자, 사람 폭 반만큼 벽·가구를 부풀려 막고 입구에서 너비 우선으로 퍼진다
 export function checkAisles(fp, hallName) {
     const out = { checked: false, entryOk: true, blocked: [], narrow: [], tight: [], tightGap: [] };
