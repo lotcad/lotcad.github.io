@@ -1058,6 +1058,20 @@ async function groundSampler(cx, cy, r) {
     };
     return { at: (x, y) => { const [lo, la] = S.to4326(x, y); return atLL(lo, la); }, atLL, lowest, grid: g };
 }
+// 넓은 격자 gs 에 후보지 원마다 자세히 격자 - locals [{cx, cy, r (5186 m), g}] 안이면 그 높이 (엔진이 원 안은 자세히 땅에 건물을 앉힌다)
+function mixGround(gs, locals) {
+    for (const L of locals) [L.lon, L.lat] = S.to4326(L.cx, L.cy);
+    const pick = (x, y) => { for (const L of locals) if ((x - L.cx) ** 2 + (y - L.cy) ** 2 <= L.r * L.r) return L.g; return gs; };
+    const pickLL = (lo, la) => {
+        for (const L of locals) {
+            const dx = (lo - L.lon) * 111320 * Math.cos(la * Math.PI / 180), dy = (la - L.lat) * 111132;
+            if (dx * dx + dy * dy <= L.r * L.r) return L.g;
+        }
+        return gs;
+    };
+    return { at: (x, y) => pick(x, y).at(x, y), atLL: (lo, la) => pickLL(lo, la).atLL(lo, la),
+             lowest: Math.min(gs.lowest, ...locals.map(L => L.g.lowest)), grid: gs.grid, locals };
+}
 // 구 메시 (중심 c, 반지름 r) - 데스크탑 CAD_CreateSphere
 function sphereMesh(r, seg = 16, ring = 10) {
     const P = [], I = [];
@@ -1078,11 +1092,37 @@ let mapSig = '';
 const GROUND_BAND = '땅 높이 — 높이별 색', GROUND_SLOPE = '땅 높이 — 경사', GROUND_CONTOUR = '등고선';
 const niceStep = raw => { for (const c of [5, 10, 20, 25, 50, 100, 200]) if (raw <= c) return c; return 500; };
 function buildGroundViews(gs, area, D, txt) {
-    const g = gs.grid;
-    if (!g || !api.geo.toDrawingMany) return null;
+    if (!api.geo.toDrawingMany) return null;
+    // 넓은 지도면 후보지 원 안은 엔진이 자세히 땅을 깔았다 (placeMap) - 원 안 색 · 등고선은 그 자세히 격자로, 넓은 격자에서는 원을 뺀다
+    const locals = gs.locals || [];
+    const holes = locals.map(L => { const [x, y] = D(L.cx, L.cy); return [x, y, L.r]; });
+    const parts = [groundPart(gs.grid, gs.lowest, area.cx, area.cy, area.r, D, holes)];
+    for (const L of locals) parts.push(groundPart(L.g.grid, L.g.lowest, L.cx, L.cy, L.r, D, []));
+    const ps = parts.filter(Boolean);
+    if (!ps.length) return null;
+    const lo = Math.min(...ps.map(p => p.lo)), hi = Math.max(...ps.map(p => p.hi));
+    const made = { band: [], slope: [], contour: [] };
+    // 높이별 색 - 보기 좋은 간격(5 · 10 · 20 · 25 · 50 · 100 m)으로 6 ~ 9 띠, 낮은 초록 → 노랑 → 갈색 → 밝은 회갈색
+    const band = niceStep(Math.max(1, (hi - lo) / 7));
+    const b0 = Math.floor(lo / band), b1 = Math.floor(hi / band);
+    const cstep = niceStep(Math.max(1, (hi - lo) / 12));
+    const labels = [];
+    let lines = 0;
+    for (const p of ps) lines += groundPartViews(p, made, band, b0, b1, cstep, labels, 2 * area.r, txt);
+    for (const [name, ids] of [[GROUND_BAND, made.band], [GROUND_SLOPE, made.slope], [GROUND_CONTOUR, made.contour]]) {
+        if (!ids.length) continue;
+        api.command(`-layer n "${name}"`);
+        api.actions([{ type: 'edit_selected', op: 'set', ids, key: 'layer', value: name }, { type: 'edit_selected', op: 'deselect' }]);
+        api.command(`-layer lock "${name}"`);
+    }
+    return { band, cstep, lines, bands: b1 - b0 + 1 };
+}
+// 격자 g 의 (ccx, ccy, cr) 원 안 칸 - holes [[x, y, r] 도면 m] 안 칸은 뺀다
+function groundPart(g, lowest, ccx, ccy, cr, D, holes) {
+    if (!g) return null;
     const R = g.rows, C = g.cols;
-    const [clon, clat] = S.to4326(area.cx, area.cy);
-    const dLat = area.r / 111320, dLon = area.r / (111320 * Math.cos(clat * Math.PI / 180));
+    const [clon, clat] = S.to4326(ccx, ccy);
+    const dLat = cr / 111320, dLon = cr / (111320 * Math.cos(clat * Math.PI / 180));
     const r0 = Math.max(0, Math.floor((g.north - (clat + dLat)) / g.stepLat) - 1), r1 = Math.min(R - 1, Math.ceil((g.north - (clat - dLat)) / g.stepLat) + 1);
     const c0 = Math.max(0, Math.floor((clon - dLon - g.west) / g.stepLon) - 1), c1 = Math.min(C - 1, Math.ceil((clon + dLon - g.west) / g.stepLon) + 1);
     const nx = c1 - c0 + 1, ny = r1 - r0 + 1;
@@ -1094,20 +1134,21 @@ function buildGroundViews(gs, area, D, txt) {
         for (let i = 0; i < nx; ++i) {
             const col = c0 + i, k = j * nx + i, v = g.heights[row * C + col];
             flat[2 * k] = g.west + col * g.stepLon; flat[2 * k + 1] = lat;
-            h[k] = Number.isFinite(v) ? v : gs.lowest;
+            h[k] = Number.isFinite(v) ? v : lowest;
         }
     }
     const xy = api.geo.toDrawingMany(flat);
     if (!xy || xy.length < 2 * nx * ny) return null;
     const X = (i, j) => xy[2 * (j * nx + i)], Y = (i, j) => xy[2 * (j * nx + i) + 1];
     const Hc = (i, j) => h[Math.min(ny - 1, Math.max(0, j)) * nx + Math.min(nx - 1, Math.max(0, i))];
-    const [ox, oy] = D(area.cx, area.cy);
-    const inside = new Uint8Array(nx * ny);   // 칸 (i, j) 가운데가 지도 원 안
+    const [ox, oy] = D(ccx, ccy);
+    const inside = new Uint8Array(nx * ny);   // 칸 (i, j) 가운데가 원 안 (구멍 밖)
     let lo = Infinity, hi = -Infinity;
     for (let j = 0; j + 1 < ny; ++j)
         for (let i = 0; i + 1 < nx; ++i) {
-            const mx = (X(i, j) + X(i + 1, j + 1)) / 2 - ox, my = (Y(i, j) + Y(i + 1, j + 1)) / 2 - oy;
-            if (mx * mx + my * my > area.r * area.r) continue;
+            const cx = (X(i, j) + X(i + 1, j + 1)) / 2, cy = (Y(i, j) + Y(i + 1, j + 1)) / 2;
+            if ((cx - ox) ** 2 + (cy - oy) ** 2 > cr * cr) continue;
+            if (holes.some(([hx, hy, hr]) => (cx - hx) ** 2 + (cy - hy) ** 2 <= hr * hr)) continue;
             inside[j * nx + i] = 1;
             const m = (Hc(i, j) + Hc(i + 1, j) + Hc(i, j + 1) + Hc(i + 1, j + 1)) / 4;
             lo = Math.min(lo, m); hi = Math.max(hi, m);
@@ -1115,7 +1156,11 @@ function buildGroundViews(gs, area, D, txt) {
     if (!Number.isFinite(lo)) return null;
     const midJ = ny >> 1, midI = nx >> 1;
     const stepX = Math.hypot(X(1, midJ) - X(0, midJ), Y(1, midJ) - Y(0, midJ)) || 30, stepY = Math.hypot(X(midI, 1) - X(midI, 0), Y(midI, 1) - Y(midI, 0)) || 30;
-    const made = { band: [], slope: [], contour: [] };
+    return { nx, ny, xy, h, X, Y, Hc, inside, lo, hi, stepX, stepY };
+}
+// 한 격자 조각의 높이별 색 · 경사 메시와 등고선 (band · cstep 은 지도 전체에서 같게) - 만든 등고선 수
+function groundPartViews(p, made, band, b0, b1, cstep, labels, span, txt) {
+    const { nx, ny, xy, h, X, Y, Hc, inside, stepX, stepY } = p;
     // 고른 칸만 메시 하나로 (쓰는 점만 새로 번호)
     const cellsMesh = (keep, col, kind) => {
         const remap = new Int32Array(nx * ny).fill(-1), P = [], I = [];
@@ -1132,9 +1177,6 @@ function buildGroundViews(gs, area, D, txt) {
         api.setTag(id, 'map', { letter: '', ground: kind });
         made[kind].push(id);
     };
-    // 높이별 색 - 보기 좋은 간격(5 · 10 · 20 · 25 · 50 · 100 m)으로 6 ~ 9 띠, 낮은 초록 → 노랑 → 갈색 → 밝은 회갈색
-    const band = niceStep(Math.max(1, (hi - lo) / 7));
-    const b0 = Math.floor(lo / band), b1 = Math.floor(hi / band);
     const PAL = [[0.16, 0.33, 0.20], [0.36, 0.45, 0.22], [0.55, 0.50, 0.26], [0.52, 0.38, 0.24], [0.62, 0.58, 0.54]];
     const cellBand = (i, j) => Math.floor((Hc(i, j) + Hc(i + 1, j) + Hc(i, j + 1) + Hc(i + 1, j + 1)) / 4 / band);
     for (let b = b0; b <= b1; ++b) {
@@ -1153,11 +1195,9 @@ function buildGroundViews(gs, area, D, txt) {
         }
     const CUT = [-1, 5, 10, 15, 1e9], SCOL = [[0.17, 0.19, 0.17], [0.62, 0.56, 0.20], [0.78, 0.45, 0.16], [0.78, 0.20, 0.16]];
     for (let c = 0; c < 4; ++c) cellsMesh((i, j) => { const v = slope[j * nx + i]; return v > CUT[c] && v <= CUT[c + 1]; }, SCOL[c], 'slope');
-    // 등고선 - 범위를 12 줄쯤으로, 다섯 번째마다 밝게 + 높이 숫자 (땅 위 0.6 m)
-    const cstep = niceStep(Math.max(1, (hi - lo) / 12));
-    const labels = [], span = 2 * area.r;
+    // 등고선 - 다섯 번째마다 밝게 + 높이 숫자 (땅 위 0.6 m)
     let lines = 0;
-    for (let lv = Math.ceil(lo / cstep) * cstep; lv <= hi; lv += cstep) {
+    for (let lv = Math.ceil(p.lo / cstep) * cstep; lv <= p.hi; lv += cstep) {
         const adj = new Map();
         const link = (p, q) => { (adj.get(p) || adj.set(p, []).get(p)).push(q); (adj.get(q) || adj.set(q, []).get(q)).push(p); };
         const ek = (i, j, dir) => (j * nx + i) * 2 + dir;   // dir 0 = 동쪽 변, 1 = 북쪽 변
@@ -1228,13 +1268,7 @@ function buildGroundViews(gs, area, D, txt) {
             }
         }
     }
-    for (const [name, ids] of [[GROUND_BAND, made.band], [GROUND_SLOPE, made.slope], [GROUND_CONTOUR, made.contour]]) {
-        if (!ids.length) continue;
-        api.command(`-layer n "${name}"`);
-        api.actions([{ type: 'edit_selected', op: 'set', ids, key: 'layer', value: name }, { type: 'edit_selected', op: 'deselect' }]);
-        api.command(`-layer lock "${name}"`);
-    }
-    return { band, cstep, lines, bands: b1 - b0 + 1 };
+    return lines;
 }
 const GROUND_VIEW_NAMES = ['한 가지 색', '높이별 색', '경사(걷기 힘든 곳)'];
 // 지금 지도 탭의 땅 보기 - 고른 도면층만 켜고, 등고선은 체크대로. 없는 도면층은 건너뜀
@@ -1380,6 +1414,15 @@ async function placeMap(sites, area) {
     const nearOf = m => { const d = toDrawing5186([[m.cx, m.cy]]); return d ? [d[0], d[1]] : [0, 0]; };
     // 땅 높이 - 지도 범위 + 둘레(제목 · 축척 · 이름표 자리)
     let gs = await groundSampler(area.cx, area.cy, area.r + Math.max(1500, area.r * 0.3));
+    // 넓은 지도는 후보지 원을 엔진이 자세히 세운다 (아래 1) - 원 안의 도로 · 원 · 글 · 땅 색도 같은 자세히 높이로 (넓은 격자는 수 m 어긋나 도로가 가게 바닥을 덮었다)
+    if (gs && !area.real && gs.grid.level !== 'near') {
+        const locals = [];
+        for (const m of sites) {
+            const g = await groundSampler(m.cx, m.cy, m.radius + 400);
+            if (g && g.grid.level === 'near') locals.push({ cx: m.cx, cy: m.cy, r: m.radius + 100, g });
+        }
+        if (locals.length) gs = mixGround(gs, locals);
+    }
     // 도로 - 범위 전체(넓을수록 큰길만), 후보지 원 + 100 m 안은 골목까지 (읽기만, 만들기는 아래 4)
     let roadPrep = null;
     try { roadPrep = await prepRoads(alat, alon, area.r, { detail: sites.map(m => { const d = nearOf(m); return [d[0], d[1], m.radius + 100]; }) }); }
