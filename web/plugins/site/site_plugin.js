@@ -1394,6 +1394,14 @@ async function placeMap(sites, area) {
     let apts = [];
     try { apts = await apartmentsWithin(area); } catch (e) { say('[지도] 아파트 단지를 못 읽음 — ' + e.message); }
     // 1) 실제 건물 - 엔진 geo (땅 면 · 땅에 앉힌 건물 · 용도 색)
+    // 범위가 넓으면 후보지 원부터 자세히 - 엔진은 한 번에 6만 동까지만 세우고 칸 순서로 채워, 넓은 범위 한 번이면
+    // 후보지 둘레가 통째로 빠질 수 있다 (10 km 지도에서 B 원 안이 비었음). 뒤의 넓은 build 는 이미 선 건물 · 자세히 받은 칸을 건너뛴다
+    let preMade = 0;
+    if (!area.real) for (const m of sites) {
+        const [mlon, mlat] = S.to4326(m.cx, m.cy);
+        try { const p = await api.geo.build(mlat, mlon, m.radius + 100, false); preMade += p.made || 0; }
+        catch (e) { say(`  ${m.letter}: 원 안 건물을 못 세움 — ${e.message}`); }
+    }
     let built = null;
     try { built = await api.geo.build(alat, alon, area.r, area.r > 9000); flatGround = !!built.groundError; }
     catch (e) { say('[지도] 건물 - ' + e.message); }
@@ -1659,7 +1667,7 @@ async function placeMap(sites, area) {
     if (frame.length >= 3) { api.select(frame); api.command('zoom o'); }
     else api.command('zoom e');
     api.actions([{ type: 'edit_selected', op: 'deselect' }]);
-    const made = built ? (built.made || 0) + (built.existing || 0) : 0;
+    const made = preMade + (built ? (built.made || 0) + (preMade ? 0 : (built.existing || 0)) : 0);   // 새 탭이라 existing = 먼저 세운 후보지 원 것
     let s = `[지도] 후보지 ${sites.length}곳 — 객체 ${count}개 · 실제 건물 ${S.withCommas(made)}동(반경 ${kmText(area.r)}) · 고객·후보지 건물 ${tinted}동 색칠`;
     if (roads.km > 0) s += ` · 도로 ${kmText(roads.km * 1000)}`;
     if (grd) s += ` · 땅 높이 ${Math.round(gs.lowest)} m 부터`;
