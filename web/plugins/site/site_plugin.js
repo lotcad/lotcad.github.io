@@ -375,11 +375,14 @@ async function seatZ5186(box) {
 // ── 도로 (데스크탑 site_plugin.cpp 도로 띠 · roads.cpp 종류) ──────────────────────
 // 오픈스트리트맵 도로 타일(roads)을 종류마다 폭·색 다른 띠로 땅에 깐다 - 큰길일수록 조금 위·밝게.
 // 종류마다 메시 하나(점 6만 개 넘으면 나눔), 딱지 sitemark {letter:'', kind:'road', cls}. 터널은 뺀다.
-// 땅 높이가 있으면 20 m 마다 끊어 땅을 따라가고 1 m 띄운다 (엔진 땅 면과 보간이 달라서 - 데스크탑과 같다).
+// 땅 높이가 있으면 10 m 마다 끊고, 띠의 귀마다 따로 땅 높이를 읽어 1 m 띄운다 - 비탈을 가로지르는 길의 오르막 쪽이 안 묻히게.
+// 넓은 길은 폭으로도 25 m 마다 나눈다 (안 나누면 가운데로 땅이 솟는다). 모두 데스크탑과 같다.
 // 같은 자리를 여러 번 세워도(후보지마다 raiseMap) 이미 깐 선분은 다시 깔지 않는다 - 장면에 도로가 하나도 없으면 기억을 비운다.
 const ROAD_W = [22, 16, 13, 10, 6, 4, 1.8];
-const ROAD_COL = [[0.78, 0.64, 0.36], [0.70, 0.68, 0.60], [0.60, 0.60, 0.60], [0.52, 0.52, 0.54], [0.40, 0.41, 0.44], [0.33, 0.34, 0.37], [0.30, 0.36, 0.33]];
-const ROAD_STEP = 20;
+// 아스팔트 회색(큰길일수록 진하게), 고속도로만 푸른 회색 - 데스크탑 kCol (옛 밝은 베이지는 건물 색과 비슷해 길로 안 보였다).
+// 데스크탑은 screenColor 로 선형 빛으로 바꿔 넘기고, 웹 엔진은 색을 그대로 내므로 표의 값 그대로
+const ROAD_COL = [[0.42, 0.48, 0.58], [0.25, 0.27, 0.31], [0.28, 0.30, 0.34], [0.31, 0.33, 0.37], [0.34, 0.36, 0.39], [0.37, 0.39, 0.41], [0.38, 0.43, 0.39]];
+const ROAD_STEP = 10, ROAD_ACROSS = 25;
 function roadClass(fclass) {
     const f = String(fclass || '').replace(/_link$/, '');
     if (f === 'motorway' || f === 'trunk') return 0;
@@ -408,7 +411,7 @@ async function prepRoads(lat, lon, radius, opt = {}) {
     const maxCls = roadMaxClass(radius), cut = radius * radius, detail = opt.detail || [];
     const inDetail = (x, y) => detail.some(([dx, dy, dr]) => (x - dx) * (x - dx) + (y - dy) * (y - dy) <= dr * dr);
     const names = new Map();
-    // 1) 이어진 선분들(run)을 모은다 - 점마다 [x, y (도면 m), 경도, 위도], 땅을 따라가게 20 m 보다 긴 선분은 나눈다
+    // 1) 이어진 선분들(run)을 모은다 - 점마다 [x, y (도면 m), 경도, 위도], 땅을 따라가게 10 m 보다 긴 선분은 나눈다
     const runs = [[], [], [], [], [], [], []];
     let km = 0, nPts = 0;
     for (const f of q.features || []) {
@@ -454,39 +457,89 @@ async function prepRoads(lat, lon, radius, opt = {}) {
         });
     }
     if (!nPts) return { km, meshes: 0, names: [...names.values()], none: true };
-    // 2) 모든 점의 땅 높이를 한 번에
-    const ll = new Float64Array(nPts * 2);
-    let at = 0;
-    for (const list of runs) for (const run of list) for (let i = 0; i < run.length; i += 4) { ll[at++] = run[i + 2]; ll[at++] = run[i + 3]; }
+    // 2) 띠 모양 - 점마다 반 폭(넓은 지도의 큰길은 키운다), 꺾인 곳은 두 법선 가운데로, 양 끝은 반 폭 늘린다.
+    //    폭 방향 점 across + 1 개 (왼쪽 → 오른쪽). 길 굵기 배수는 후보지 원 안(+100 m)은 1, 거기서 600 m 에 걸쳐 서서히 (데스크탑 grow -
+    //    12/17 사용자 화면에서 A 옆 동탄원천로가 70 m 로 그려져 건물을 덮었다)
+    const wide = roadWidthScale(radius);
+    const grow = (x, y) => {
+        let d = 1e300;
+        for (const [dx, dy, dr] of detail) d = Math.min(d, Math.hypot(x - dx, y - dy) - dr);
+        return 1 + (wide - 1) * Math.min(1, Math.max(0, d / 600));
+    };
+    // 도면 m 어긋남 → 경위도 (지도 가운데의 자코비안 - 반 폭 수십 m 라 지도 끝에서도 cm 안)
+    const cE = api.geo.toDrawing(lat, lon + 1e-3), cN = api.geo.toDrawing(lat + 1e-3, lon);
+    const j00 = (cE[0] - c[0]) / 1e-3, j01 = (cN[0] - c[0]) / 1e-3, j10 = (cE[1] - c[1]) / 1e-3, j11 = (cN[1] - c[1]) / 1e-3, det = j00 * j11 - j01 * j10;
+    const strips = [[], [], [], [], [], [], []];
+    let nAll = 0;
+    for (let cls = 0; cls <= 6; ++cls) {
+        const grows = wide > 1 && cls <= maxCls;
+        for (const run of runs[cls]) {
+            const n = run.length / 4, d = [], hw = new Float64Array(n);
+            for (let k = 0; k + 1 < n; ++k) {
+                const dx = run[4 * k + 4] - run[4 * k], dy = run[4 * k + 5] - run[4 * k + 1], L = Math.hypot(dx, dy);
+                d.push(dx / L, dy / L);
+            }
+            let maxHw = 0;
+            for (let i = 0; i < n; ++i) { hw[i] = ROAD_W[cls] / 2 * (grows ? grow(run[4 * i], run[4 * i + 1]) : 1); maxHw = Math.max(maxHw, hw[i]); }
+            const A = flatGround ? 1 : 1 + Math.floor(2 * maxHw / ROAD_ACROSS);
+            const xy = new Float64Array(n * (A + 1) * 2), ll = new Float64Array(n * (A + 1) * 2);
+            for (let i = 0; i < n; ++i) {
+                let x = run[4 * i], y = run[4 * i + 1], ox, oy;
+                const h = hw[i];
+                if (i === 0 || i === n - 1) {   // 끝 - 반 폭 늘려 꺾인 곳 · 만나는 길 틈을 메운다 (데스크탑과 같다)
+                    const k = i === 0 ? 0 : n - 2, ux = d[2 * k], uy = d[2 * k + 1], s = i === 0 ? -h : h;
+                    x += ux * s; y += uy * s; ox = -uy * h; oy = ux * h;
+                } else {   // 꺾인 곳 - 두 법선의 가운데로, 길이는 폭이 같게 (날카로우면 2배로 자른다)
+                    const n0x = -d[2 * i - 1], n0y = d[2 * i - 2], n1x = -d[2 * i + 1], n1y = d[2 * i];
+                    let mx = n0x + n1x, my = n0y + n1y;
+                    const ml = Math.hypot(mx, my);
+                    if (ml < 1e-6) { mx = n1x; my = n1y; } else { mx /= ml; my /= ml; }
+                    const s = h / Math.max(0.5, mx * n1x + my * n1y);
+                    ox = mx * s; oy = my * s;
+                }
+                for (let w = 0; w <= A; ++w) {
+                    const f = 1 - 2 * w / A, px = x + ox * f, py = y + oy * f, q = 2 * (i * (A + 1) + w);
+                    const ex = px - run[4 * i], ey = py - run[4 * i + 1];
+                    xy[q] = px; xy[q + 1] = py;
+                    ll[q] = run[4 * i + 2] + (j11 * ex - j01 * ey) / det; ll[q + 1] = run[4 * i + 3] + (-j10 * ex + j00 * ey) / det;
+                }
+            }
+            strips[cls].push({ n, A, xy, ll, z0: nAll });
+            nAll += n * (A + 1);
+        }
+    }
+    // 3) 띠 모든 귀의 땅 높이를 한 번에
+    const ll = new Float64Array(nAll * 2);
+    for (const list of strips) for (const s of list) ll.set(s.ll, 2 * s.z0);
     const g = await groundZ(ll);
     // 넓은 지도(엔진이 멀리 단계로 세움)는 후보지 원(+100 m) 밖 땅이 멀리 격자(약 300 m 간격)라 자세히 높이의 도로가 땅 밑으로 들어갔다 -
     // 원 밖은 멀리 높이, 원 안은 자세히 높이, 원 가장자리 250 m (멀리 땅 네모가 원 안으로 걸쳐 겹치는 띠) 는 둘 중 높은 쪽
     // 멀리 높이는 엔진 땅 메시와 같은 삼각형으로 (opt.far = 멀리 격자 sampler) - 네 점 고르게 섞은 높이는 언덕에서 메시와 수 m 달라 도로가 묻혔다
     if (opt.far && opt.far.atTri && g.ok) {
-        let k = 0;
-        for (const list of runs) for (const run of list) for (let i = 0; i < run.length; i += 4, ++k) {
+        for (const list of strips) for (const s of list) for (let q = 0, k = s.z0; q < s.xy.length; q += 2, ++k) {
             let d = Infinity;   // 가장 가까운 원 가장자리까지 (안이면 음수)
-            for (const [dx, dy, dr] of detail) d = Math.min(d, Math.hypot(run[i] - dx, run[i + 1] - dy) - dr);
+            for (const [dx, dy, dr] of detail) d = Math.min(d, Math.hypot(s.xy[q] - dx, s.xy[q + 1] - dy) - dr);
             if (d <= -250) continue;
-            const zf = opt.far.atTri(run[i + 2], run[i + 3]);
+            const zf = opt.far.atTri(s.ll[q], s.ll[q + 1]);
             g.z[k] = d > 0 ? zf : Math.max(g.z[k], zf);
         }
     }
-    return { km, nPts, runs, g, maxCls, radius, names: [...names.values()] };
+    for (const list of strips) for (const s of list) s.ll = null;
+    return { km, nPts: nAll, strips, g, names: [...names.values()] };
 }
 function makeRoads(p) {
     if (p.none) return { km: p.km, meshes: 0, names: p.names || [] };
-    const { km, runs, maxCls, radius } = p;
+    const { km, strips } = p;
     // 읽은 뒤 엔진이 평지로 세웠으면(땅 자료 없음 · 칸이 너무 많음) 도로도 평지에
     const g = flatGround && p.g.ok ? { z: new Float64Array(p.g.z.length), ok: false } : p.g;
     const lift = g.ok ? 1.0 : 0.0;
-    // 3) 종류마다 띠 - 이어진 run 은 꺾인 곳을 맞댄 띠 하나로 (선분마다 따로 깐 사각형이면 엔진 모서리 선(모서리 보기)이
-    //    선분 끝마다 길을 가로질러 그어진다. 띠면 길 양쪽 가장자리와 띠 끝만 선이 된다)
-    let meshes = 0, gi = 0;
+    // 4) 종류마다 띠 - 이어진 run 은 꺾인 곳을 맞댄 띠 하나로 (선분마다 따로 깐 사각형이면 엔진 모서리 선(모서리 보기)이
+    //    선분 끝마다 길을 가로질러 그어진다. 띠면 길 양쪽 가장자리와 띠 끝만 선이 된다). 귀마다 제 땅 높이
+    let meshes = 0;
     const made = [];
     api.transaction('상권 도로', () => {
         for (let cls = 6; cls >= 0; --cls) {
-            const hw = ROAD_W[cls] * (cls <= maxCls ? roadWidthScale(radius) : 1) / 2, zc = 0.05 + (6 - cls) * 0.04 + lift;   // 겹치는 곳에서 큰길이 위
+            const zc = 0.05 + (6 - cls) * 0.04 + lift;   // 겹치는 곳에서 큰길이 위
             let pos = [], idx = [];
             const flush = () => {
                 if (!idx.length) return;
@@ -494,35 +547,14 @@ function makeRoads(p) {
                 if (id >= 0) { api.setTag(id, 'sitemark', { letter: '', kind: 'road', cls }); made.push(id); ++meshes; }
                 pos = []; idx = [];
             };
-            // runs 는 cls 0 → 6 차례로 땅 높이를 읽었다 - 여기는 6 → 0 이라 그 종류의 첫 자리를 센다
-            let g0 = 0;
-            for (let k = 0; k < cls; ++k) for (const run of runs[k]) g0 += run.length / 4;
-            gi = g0;
-            for (const run of runs[cls]) {
-                const n = run.length / 4, d = [];
-                for (let k = 0; k + 1 < n; ++k) {
-                    const dx = run[4 * k + 4] - run[4 * k], dy = run[4 * k + 5] - run[4 * k + 1], L = Math.hypot(dx, dy);
-                    d.push(dx / L, dy / L);
-                }
-                const b0 = pos.length / 3;
-                for (let i = 0; i < n; ++i) {
-                    let x = run[4 * i], y = run[4 * i + 1], ox, oy;
-                    const z = zc + g.z[gi + i];
-                    if (i === 0 || i === n - 1) {   // 끝 - 반 폭 늘려 꺾인 곳 · 만나는 길 틈을 메운다 (데스크탑과 같다)
-                        const k = i === 0 ? 0 : n - 2, ux = d[2 * k], uy = d[2 * k + 1], s = i === 0 ? -hw : hw;
-                        x += ux * s; y += uy * s; ox = -uy * hw; oy = ux * hw;
-                    } else {   // 꺾인 곳 - 두 법선의 가운데로, 길이는 폭이 같게 (날카로우면 2배로 자른다)
-                        const n0x = -d[2 * i - 1], n0y = d[2 * i - 2], n1x = -d[2 * i + 1], n1y = d[2 * i];
-                        let mx = n0x + n1x, my = n0y + n1y;
-                        const ml = Math.hypot(mx, my);
-                        if (ml < 1e-6) { mx = n1x; my = n1y; } else { mx /= ml; my /= ml; }
-                        const s = hw / Math.max(0.5, mx * n1x + my * n1y);
-                        ox = mx * s; oy = my * s;
+            for (const s of strips[cls]) {
+                const { n, A, xy, z0 } = s, b0 = pos.length / 3;
+                for (let q = 0, k = z0; q < xy.length; q += 2, ++k) pos.push(xy[q], xy[q + 1], zc + g.z[k]);
+                for (let i = 1; i < n; ++i)
+                    for (let w = 1; w <= A; ++w) {
+                        const pp = b0 + (i - 1) * (A + 1) + w - 1, qq = pp + 1, rr = b0 + i * (A + 1) + w, ss = rr - 1;
+                        idx.push(pp, qq, rr, pp, rr, ss);
                     }
-                    pos.push(x + ox, y + oy, z, x - ox, y - oy, z);
-                    if (i) { const a = b0 + 2 * (i - 1); idx.push(a, a + 1, a + 3, a, a + 3, a + 2); }
-                }
-                gi += n;
                 if (pos.length / 3 > 60000) flush();
             }
             flush();
