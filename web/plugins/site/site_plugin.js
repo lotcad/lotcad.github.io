@@ -349,11 +349,11 @@ async function raiseMap(lat, lon, radius) {
 // 땅 면은 엔진이 깐다 - 여기서는 그리지 않는다. ground 층이 없거나 못 읽거나 엔진이 평지로 세웠으면 0 (예전처럼 평지)
 let flatGround = false;
 // lonlat = [경도, 위도, …] -> { z: Float64Array (m), ok: 땅 높이를 읽었나 }. 자료 없는 점은 읽은 점들의 평균
-async function groundZ(lonlat) {
+async function groundZ(lonlat, far = false) {
     const n = lonlat.length >> 1, z = new Float64Array(n);
     if (!n || flatGround || !api.geo.heights) return { z, ok: false };
     let h;
-    try { h = await api.geo.heights(lonlat); } catch (e) { return { z, ok: false }; }
+    try { h = await api.geo.heights(lonlat, far ? 'far' : 'near'); } catch (e) { return { z, ok: false }; }
     let sum = 0, k = 0;
     for (let i = 0; i < n; ++i) if (Number.isFinite(h[i])) { sum += h[i]; ++k; }
     if (!k) return { z, ok: false };
@@ -459,6 +459,19 @@ async function prepRoads(lat, lon, radius, opt = {}) {
     let at = 0;
     for (const list of runs) for (const run of list) for (let i = 0; i < run.length; i += 4) { ll[at++] = run[i + 2]; ll[at++] = run[i + 3]; }
     const g = await groundZ(ll);
+    // 넓은 지도(엔진이 멀리 단계로 세움)는 후보지 원(+100 m) 밖 땅이 멀리 격자(약 300 m 간격)라 자세히 높이의 도로가 땅 밑으로 들어갔다 -
+    // 원 밖은 멀리 높이, 원 안은 자세히 높이, 원 가장자리 250 m (멀리 땅 네모가 원 안으로 걸쳐 겹치는 띠) 는 둘 중 높은 쪽
+    // 멀리 높이는 엔진 땅 메시와 같은 삼각형으로 (opt.far = 멀리 격자 sampler) - 네 점 고르게 섞은 높이는 언덕에서 메시와 수 m 달라 도로가 묻혔다
+    if (opt.far && opt.far.atTri && g.ok) {
+        let k = 0;
+        for (const list of runs) for (const run of list) for (let i = 0; i < run.length; i += 4, ++k) {
+            let d = Infinity;   // 가장 가까운 원 가장자리까지 (안이면 음수)
+            for (const [dx, dy, dr] of detail) d = Math.min(d, Math.hypot(run[i] - dx, run[i + 1] - dy) - dr);
+            if (d <= -250) continue;
+            const zf = opt.far.atTri(run[i + 2], run[i + 3]);
+            g.z[k] = d > 0 ? zf : Math.max(g.z[k], zf);
+        }
+    }
     return { km, nPts, runs, g, maxCls, radius, names: [...names.values()] };
 }
 function makeRoads(p) {
@@ -1056,7 +1069,17 @@ async function groundSampler(cx, cy, r) {
         }
         return w > 1e-9 ? sum / w : lowest;
     };
-    return { at: (x, y) => { const [lo, la] = S.to4326(x, y); return atLL(lo, la); }, atLL, lowest, grid: g };
+    // 엔진 땅 메시와 같은 높이 - 네모마다 남서-북동 대각선으로 나눈 두 삼각형 (makeTerrain: a 남서 · b 남동 · c 북동 · d 북서, abc · acd)
+    const atTri = (lo, la) => {
+        const fr = (g.north - la) / g.stepLat, fc = (lo - g.west) / g.stepLon;
+        const r0 = Math.floor(fr), c0 = Math.floor(fc);
+        if (r0 < 0 || c0 < 0 || r0 >= R - 1 || c0 >= C - 1) return atLL(lo, la);
+        const u = fc - c0, v = 1 - (fr - r0);
+        const a = H[(r0 + 1) * C + c0], b = H[(r0 + 1) * C + c0 + 1], c = H[r0 * C + c0 + 1], d = H[r0 * C + c0];
+        if (![a, b, c, d].every(Number.isFinite)) return atLL(lo, la);
+        return u >= v ? a + u * (b - a) + v * (c - b) : a + v * (d - a) + u * (c - d);
+    };
+    return { at: (x, y) => { const [lo, la] = S.to4326(x, y); return atLL(lo, la); }, atLL, atTri, lowest, grid: g };
 }
 // 넓은 격자 gs 에 후보지 원마다 자세히 격자 - locals [{cx, cy, r (5186 m), g}] 안이면 그 높이 (엔진이 원 안은 자세히 땅에 건물을 앉힌다)
 function mixGround(gs, locals) {
@@ -1414,6 +1437,7 @@ async function placeMap(sites, area) {
     const nearOf = m => { const d = toDrawing5186([[m.cx, m.cy]]); return d ? [d[0], d[1]] : [0, 0]; };
     // 땅 높이 - 지도 범위 + 둘레(제목 · 축척 · 이름표 자리)
     let gs = await groundSampler(area.cx, area.cy, area.r + Math.max(1500, area.r * 0.3));
+    const gsFar = gs && gs.grid.level === 'far' ? gs : null;   // 도로가 원 밖에서 엔진 멀리 땅과 같은 높이를 쓰게 (prepRoads)
     // 넓은 지도는 후보지 원을 엔진이 자세히 세운다 (아래 1) - 원 안의 도로 · 원 · 글 · 땅 색도 같은 자세히 높이로 (넓은 격자는 수 m 어긋나 도로가 가게 바닥을 덮었다)
     if (gs && !area.real && gs.grid.level !== 'near') {
         const locals = [];
@@ -1425,7 +1449,7 @@ async function placeMap(sites, area) {
     }
     // 도로 - 범위 전체(넓을수록 큰길만), 후보지 원 + 100 m 안은 골목까지 (읽기만, 만들기는 아래 4)
     let roadPrep = null;
-    try { roadPrep = await prepRoads(alat, alon, area.r, { detail: sites.map(m => { const d = nearOf(m); return [d[0], d[1], m.radius + 100]; }) }); }
+    try { roadPrep = await prepRoads(alat, alon, area.r, { far: area.r > 9000 && gsFar, detail: sites.map(m => { const d = nearOf(m); return [d[0], d[1], m.radius + 100]; }) }); }
     catch (e) { say('[지도] 도로를 못 읽음 — ' + e.message); }
     // 후보지마다 둘레 건물 (큰 고객 이름표 자리 · 층수)
     const nearB = [];
