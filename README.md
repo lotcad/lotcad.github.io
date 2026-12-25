@@ -20,7 +20,7 @@ Every file has a matching `.sha256` next to it so you can check the download.
 ## Install
 
 ### macOS
-1. Open the `.dmg` and drag **LotCAD** into **Applications**.
+1. Open the `.dmg` and drag **LotCAD** into **Applications**. Start the copy in **Applications**, not the one in the `.dmg` window.
 2. The beta is not notarized by Apple, so the first launch is blocked once:
    open **LotCAD**, click **Done** in the warning (not **Move to Trash**), then go to **System Settings → Privacy & Security** →
    scroll down → **Open Anyway** (on macOS 14: right-click **LotCAD** → **Open**).
@@ -85,7 +85,7 @@ Their notices are shipped with the app (`THIRD_PARTY_NOTICES.txt`).
 ## 한국어 요약
 
 - **내려받기:** [Releases](https://github.com/lotcad/lotcad.github.io/releases) — macOS(Apple Silicon, macOS 14 이상) `.dmg`, 리눅스 `.AppImage`(**우분투 24.04 이상**, glibc 2.38+), Windows `-x64-setup.exe`(64비트 Windows 10·11).
-- **macOS:** `.dmg` 를 열어 LotCAD 를 응용 프로그램으로 끌어 놓기. 애플 공증 전 베타라 첫 실행은 막힙니다 — 한 번 실행해 경고 창에서 **완료**(휴지통으로 이동 아님)를 누른 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**(macOS 14 는 오른쪽 클릭 → 열기).
+- **macOS:** `.dmg` 를 열어 LotCAD 를 응용 프로그램으로 끌어 놓고, `.dmg` 창이 아니라 **응용 프로그램 폴더의 LotCAD** 를 켜기. 애플 공증 전 베타라 첫 실행은 막힙니다 — 한 번 실행해 경고 창에서 **완료**(휴지통으로 이동 아님)를 누른 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**(macOS 14 는 오른쪽 클릭 → 열기).
 - **Windows:** 설치 프로그램 실행. 서명 전 베타라 SmartScreen 경고가 뜨면 **추가 정보 → 실행**.
 - **리눅스:** `chmod +x` 후 실행 — 설치·관리자 권한 필요 없음. 우분투 22.04 이하는 이 빌드로는 실행되지 않습니다.
 - **첫 실행:** 빈 장면, 시스템 언어(한국어/영어), 예제 3개가 **문서/LotCAD Examples** 에 복사 — **파일 → 예제 열기…**. 명령은 아래 명령행에 이름을 치고 Enter(`box`, `circle`, `extrude` …).
