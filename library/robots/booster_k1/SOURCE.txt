@@ -1,0 +1,5 @@
+Booster K1
+Copyright: (c) 2025 BoosterRobotics
+License: BSD-3-Clause (see LICENSE)
+Source: https://github.com/BoosterRobotics/booster_assets
+Changed: mesh paths in the URDF were changed to relative paths. Meshes are unmodified.

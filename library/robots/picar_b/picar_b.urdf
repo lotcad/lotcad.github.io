@@ -1,0 +1,530 @@
+<?xml version="1.0" ?>
+<!-- =================================================================================== -->
+<!-- |    EDITING THIS FILE BY HAND IS NOT RECOMMENDED                                 | -->
+<!-- =================================================================================== -->
+<!--
+  Adeept PiCar-B (Mars Rover) — 앞바퀴 서보 조향(Ackermann) + 뒷바퀴 DC 모터 구동 + 머리(좌우·위아래 서보)의 초음파·카메라.
+
+  이 파일 하나를 실제 로봇(robot_state_publisher)·Gazebo·LotCAD(다리)가 같이 쓴다:
+    - 형상은 <visual>·<collision>·<inertial> (표준 URDF)
+    - 구동·조향 관절은 <ros2_control> — velocity 명령 = 구동 바퀴, position 명령 + 그 아래 바퀴 = 조향
+    - 센서는 <gazebo reference><sensor> — 다리는 같은 정의로 LotCAD 안에서 광선을 쏜다
+  펼치기: xacro picar_b.urdf.xacro > picar_b.urdf   (run.sh 는 .xacro 를 알아서 펼친다)
+
+  단위 m·rad, Z 위, X 앞. base_link = 뒷바퀴 축 가운데 바닥(Ackermann 계산의 기준점).
+  ※ 공개 치수 자료가 없다. 전체 크기 길이 23 cm × 폭 14 cm(바퀴 바깥까지)는 실물 기준(사용자 실측, 대략)이고,
+     나머지(바퀴 지름·축간거리·높이·질량)는 그 안에서 맞춘 추정값 — 실물을 재서 아래 속성만 고치면 된다.
+     서보(PCA9685 0x5f, Metal 판): 0번 = 앞바퀴 조향, 1번 = 머리 좌우, 2번 = 머리 위아래 — 모두 90° 가 가운데.
+     조향 한계 ±0.61 rad(35°) = Adeept 웹 조종이 쓰는 값(Server/WebServer.py moveAngle(0, ±35)).
+-->
+<robot name="picar_b">
+  <!-- gazebo 일 때 컨트롤러 yaml 절대 경로 -->
+  <!-- 받침 위판 → 위아래 서보 축 (머리 꼭대기 ≈ 15.9 cm) -->
+  <!-- ── 색 (실물: 검은 금속판, 검은 타이어, 파란 휠, 초록 기판) ── -->
+  <material name="metal_black">
+    <color rgba="0.10 0.10 0.12 1"/>
+  </material>
+  <material name="tire">
+    <color rgba="0.05 0.05 0.05 1"/>
+  </material>
+  <material name="rim">
+    <color rgba="0.10 0.55 0.85 1"/>
+  </material>
+  <material name="pcb">
+    <color rgba="0.10 0.45 0.25 1"/>
+  </material>
+  <material name="servo">
+    <color rgba="0.15 0.15 0.18 1"/>
+  </material>
+  <material name="sensor">
+    <color rgba="0.80 0.80 0.82 1"/>
+  </material>
+  <material name="battery">
+    <color rgba="0.20 0.30 0.70 1"/>
+  </material>
+  <material name="screen">
+    <color rgba="0.05 0.20 0.35 1"/>
+  </material>
+  <!-- ── 차체 (사진 기준 — 아래판 · 뒤 배터리 칸 · 세운 Pi+Robot HAT · 뒤 OLED 판 · 앞 조향 판 · 범퍼) ── -->
+  <link name="base_link">
+    <!-- 아래판: 뒷바퀴 뒤에서 앞 조향부까지 -->
+    <visual>
+      <origin xyz="0.064 0 0.030"/>
+      <geometry>
+        <box size="0.21200000000000002 0.08 0.003"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <!-- 뒤 배터리 칸(18650 ×2) -->
+    <visual>
+      <origin xyz="0.020 0 0.046"/>
+      <geometry>
+        <box size="0.120 0.085 0.030"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <visual>
+      <origin xyz="0.020 0 0.046"/>
+      <geometry>
+        <box size="0.080 0.086 0.020"/>
+      </geometry>
+      <material name="battery"/>
+    </visual>
+    <!-- 라즈베리 파이 5 + Robot HAT — 세워서 붙음 -->
+    <visual>
+      <origin xyz="0.030 0 0.093"/>
+      <geometry>
+        <box size="0.090 0.022 0.062"/>
+      </geometry>
+      <material name="pcb"/>
+    </visual>
+    <!-- 뒤 세운 판 + OLED -->
+    <visual>
+      <origin xyz="-0.038000000000000006 0 0.085"/>
+      <geometry>
+        <box size="0.003 0.085 0.050"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <visual>
+      <origin xyz="-0.035500000000000004 0 0.095"/>
+      <geometry>
+        <box size="0.002 0.030 0.016"/>
+      </geometry>
+      <material name="screen"/>
+    </visual>
+    <!-- 앞 조향부: 기둥 상자 + 위판(머리 받침) + 조향 서보 -->
+    <visual>
+      <origin xyz="0.13999999999999999 0 0.045"/>
+      <geometry>
+        <box size="0.040 0.050 0.040"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <visual>
+      <origin xyz="0.125 0 0.067"/>
+      <geometry>
+        <box size="0.065 0.070 0.003"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <visual>
+      <origin xyz="0.13999999999999999 0 0.072"/>
+      <geometry>
+        <box size="0.023 0.032 0.012"/>
+      </geometry>
+      <material name="servo"/>
+    </visual>
+    <!-- 앞 범퍼 + 빛 센서(LDR) 막대 -->
+    <visual>
+      <origin xyz="0.17 0 0.028"/>
+      <geometry>
+        <box size="0.036 0.110 0.003"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <visual>
+      <origin xyz="0.178 0 0.031"/>
+      <geometry>
+        <box size="0.012 0.090 0.003"/>
+      </geometry>
+      <material name="servo"/>
+    </visual>
+    <collision>
+      <origin xyz="0.073 0 0.070"/>
+      <geometry>
+        <box size="0.23 0.08 0.080"/>
+      </geometry>
+    </collision>
+  </link>
+  <!-- 차체 질량 — 루트 링크에 관성을 두면 KDL(robot_state_publisher)이 경고하므로 고정 링크로 -->
+  <link name="chassis_inertia">
+    <inertial>
+      <origin xyz="0.050 0 0.060"/>
+      <mass value="0.6"/>
+      <inertia ixx="0.0005" ixy="0" ixz="0" iyy="0.002825" iyz="0" izz="0.002965"/>
+    </inertial>
+  </link>
+  <joint name="chassis_inertia_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="chassis_inertia"/>
+  </joint>
+  <link name="rear_left_wheel">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.026" radius="0.0325"/>
+      </geometry>
+      <material name="tire"/>
+    </visual>
+    <visual>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.027999999999999997" radius="0.02015"/>
+      </geometry>
+      <material name="rim"/>
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.026" radius="0.0325"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <mass value="0.03"/>
+      <inertia ixx="9.611875e-06" ixy="0" ixz="0" iyy="9.611875e-06" iyz="0" izz="1.584375e-05"/>
+    </inertial>
+  </link>
+  <joint name="rear_left_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_left_wheel"/>
+    <origin xyz="0 0.057 0.0325"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="1.0" velocity="30.0"/>
+  </joint>
+  <link name="rear_right_wheel">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.026" radius="0.0325"/>
+      </geometry>
+      <material name="tire"/>
+    </visual>
+    <visual>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.027999999999999997" radius="0.02015"/>
+      </geometry>
+      <material name="rim"/>
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.026" radius="0.0325"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <mass value="0.03"/>
+      <inertia ixx="9.611875e-06" ixy="0" ixz="0" iyy="9.611875e-06" iyz="0" izz="1.584375e-05"/>
+    </inertial>
+  </link>
+  <joint name="rear_right_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_right_wheel"/>
+    <origin xyz="0 -0.057 0.0325"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="1.0" velocity="30.0"/>
+  </joint>
+  <link name="front_left_knuckle">
+    <visual>
+      <geometry>
+        <cylinder length="0.022" radius="0.006"/>
+      </geometry>
+      <material name="servo"/>
+    </visual>
+    <inertial>
+      <origin/>
+      <mass value="0.01"/>
+      <inertia ixx="4.933333333333333e-07" ixy="0" ixz="0" iyy="4.933333333333333e-07" iyz="0" izz="1.8e-07"/>
+    </inertial>
+  </link>
+  <joint name="front_left_steer_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="front_left_knuckle"/>
+    <origin xyz="0.145 0.057 0.0325"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1.0" lower="-0.23" upper="0.23" velocity="6.0"/>
+  </joint>
+  <link name="front_left_wheel">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.026" radius="0.0325"/>
+      </geometry>
+      <material name="tire"/>
+    </visual>
+    <visual>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.027999999999999997" radius="0.02015"/>
+      </geometry>
+      <material name="rim"/>
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.026" radius="0.0325"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <mass value="0.03"/>
+      <inertia ixx="9.611875e-06" ixy="0" ixz="0" iyy="9.611875e-06" iyz="0" izz="1.584375e-05"/>
+    </inertial>
+  </link>
+  <joint name="front_left_wheel_joint" type="continuous">
+    <parent link="front_left_knuckle"/>
+    <child link="front_left_wheel"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="30.0"/>
+  </joint>
+  <link name="front_right_knuckle">
+    <visual>
+      <geometry>
+        <cylinder length="0.022" radius="0.006"/>
+      </geometry>
+      <material name="servo"/>
+    </visual>
+    <inertial>
+      <origin/>
+      <mass value="0.01"/>
+      <inertia ixx="4.933333333333333e-07" ixy="0" ixz="0" iyy="4.933333333333333e-07" iyz="0" izz="1.8e-07"/>
+    </inertial>
+  </link>
+  <joint name="front_right_steer_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="front_right_knuckle"/>
+    <origin xyz="0.145 -0.057 0.0325"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1.0" lower="-0.23" upper="0.23" velocity="6.0"/>
+  </joint>
+  <link name="front_right_wheel">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.026" radius="0.0325"/>
+      </geometry>
+      <material name="tire"/>
+    </visual>
+    <visual>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.027999999999999997" radius="0.02015"/>
+      </geometry>
+      <material name="rim"/>
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <geometry>
+        <cylinder length="0.026" radius="0.0325"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin rpy="1.5707963267948966 0 0"/>
+      <mass value="0.03"/>
+      <inertia ixx="9.611875e-06" ixy="0" ixz="0" iyy="9.611875e-06" iyz="0" izz="1.584375e-05"/>
+    </inertial>
+  </link>
+  <joint name="front_right_wheel_joint" type="continuous">
+    <parent link="front_right_knuckle"/>
+    <child link="front_right_wheel"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="30.0"/>
+  </joint>
+  <!-- ── 머리: 좌우 서보(1번 채널) → U자 받침 → 위아래 서보(2번 채널) → 얼굴 판(초음파 두 눈·카메라) ── -->
+  <link name="head_pan_link">
+    <visual>
+      <origin xyz="0 0 0.006"/>
+      <geometry>
+        <box size="0.030 0.040 0.012"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <!-- U자 받침 두 기둥 -->
+    <visual>
+      <origin xyz="0 0.031 0.03"/>
+      <geometry>
+        <box size="0.022 0.003 0.072"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <visual>
+      <origin xyz="0 -0.031 0.03"/>
+      <geometry>
+        <box size="0.022 0.003 0.072"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <inertial>
+      <origin xyz="0 0 0.03"/>
+      <mass value="0.03"/>
+      <inertia ixx="1.95625e-05" ixy="0" ixz="0" iyy="1.1249999999999997e-05" iyz="0" izz="1.28125e-05"/>
+    </inertial>
+  </link>
+  <joint name="head_pan_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="head_pan_link"/>
+    <origin xyz="0.125 0 0.0685"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1.0" lower="-1.5707963267948966" upper="1.5707963267948966" velocity="5.0"/>
+  </joint>
+  <link name="head_link">
+    <!-- 위아래 서보 -->
+    <visual>
+      <origin xyz="0 0 0.004"/>
+      <geometry>
+        <box size="0.023 0.032 0.012"/>
+      </geometry>
+      <material name="servo"/>
+    </visual>
+    <!-- 얼굴 판 -->
+    <visual>
+      <origin xyz="0.018 0 -0.002"/>
+      <geometry>
+        <box size="0.003 0.060 0.050"/>
+      </geometry>
+      <material name="metal_black"/>
+    </visual>
+    <!-- 초음파 두 눈 -->
+    <visual>
+      <origin rpy="0 1.5707963267948966 0" xyz="0.026 0.013 0.000"/>
+      <geometry>
+        <cylinder length="0.012" radius="0.008"/>
+      </geometry>
+      <material name="sensor"/>
+    </visual>
+    <visual>
+      <origin rpy="0 1.5707963267948966 0" xyz="0.026 -0.013 0.000"/>
+      <geometry>
+        <cylinder length="0.012" radius="0.008"/>
+      </geometry>
+      <material name="sensor"/>
+    </visual>
+    <collision>
+      <origin xyz="0.018 0 0"/>
+      <geometry>
+        <box size="0.025 0.060 0.050"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.018 0 0"/>
+      <mass value="0.03"/>
+      <inertia ixx="1.525e-05" ixy="0" ixz="0" iyy="7.812500000000002e-06" iyz="0" izz="1.05625e-05"/>
+    </inertial>
+  </link>
+  <joint name="head_tilt_joint" type="revolute">
+    <parent link="head_pan_link"/>
+    <child link="head_link"/>
+    <origin xyz="0 0 0.06"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="1.0" lower="-0.6" upper="0.9" velocity="5.0"/>
+  </joint>
+  <link name="ultrasonic_link"/>
+  <joint name="ultrasonic_joint" type="fixed">
+    <parent link="head_link"/>
+    <child link="ultrasonic_link"/>
+    <origin xyz="0.032 0 0"/>
+  </joint>
+  <link name="camera_link">
+    <visual>
+      <origin xyz="0.004 0 0"/>
+      <geometry>
+        <box size="0.008 0.025 0.025"/>
+      </geometry>
+      <material name="tire"/>
+    </visual>
+  </link>
+  <joint name="camera_joint" type="fixed">
+    <parent link="head_link"/>
+    <child link="camera_link"/>
+    <origin xyz="0.0195 0 -0.018"/>
+  </joint>
+  <!-- 영상 좌표계(Z 앞, X 오른쪽, Y 아래 — REP 103) -->
+  <link name="camera_optical_frame"/>
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child link="camera_optical_frame"/>
+    <origin rpy="-1.5707963267948966 0 -1.5707963267948966"/>
+  </joint>
+  <!-- ── 제어 관절 ──
+       실제 PiCar-B 하드웨어 드라이버가 생기기 전까지는 mock. LotCAD 다리는 hardware 는 보지 않고
+       관절의 command_interface 로 구동(velocity)·조향(position + 그 아래 바퀴)을 가린다. -->
+  <ros2_control name="picar_b" type="system">
+    <hardware>
+      <plugin>mock_components/GenericSystem</plugin>
+    </hardware>
+    <joint name="rear_left_wheel_joint">
+      <command_interface name="velocity"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="rear_right_wheel_joint">
+      <command_interface name="velocity"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="front_left_steer_joint">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+    <joint name="front_right_steer_joint">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+    <joint name="head_pan_joint">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+    <joint name="head_tilt_joint">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+    </joint>
+  </ros2_control>
+  <!-- ── 센서 ── -->
+  <!-- 초음파 HC-SR04: 2 cm ~ 4 m, 퍼짐 약 15° → sensor_msgs/Range 토픽 /ultrasonic
+       · Gazebo Harmonic: gpu_lidar 가 gz 토픽 ultrasonic/scan 에 LaserScan 을 낸다
+         → gazebo/run_gz.sh 의 다리·gz_glue.py 가 ROS /ultrasonic(Range, 광선 최솟값)으로 바꾼다
+       · LotCAD 다리: 아래 plugin 의 remapping·output_type 을 읽어 /ultrasonic Range 를 바로 낸다
+         (plugin 은 옛 Gazebo Classic 형식이라 Harmonic 은 무시한다) -->
+  <gazebo reference="ultrasonic_link">
+    <sensor name="ultrasonic" type="gpu_lidar">
+      <topic>ultrasonic/scan</topic>
+      <gz_frame_id>ultrasonic_link</gz_frame_id>
+      <always_on>true</always_on>
+      <update_rate>10</update_rate>
+      <lidar>
+        <scan>
+          <horizontal>
+            <samples>5</samples>
+            <resolution>1</resolution>
+            <min_angle>-0.13</min_angle>
+            <max_angle>0.13</max_angle>
+          </horizontal>
+        </scan>
+        <range>
+          <min>0.02</min>
+          <max>4.0</max>
+          <resolution>0.003</resolution>
+        </range>
+      </lidar>
+      <plugin filename="libgazebo_ros_ray_sensor.so" name="ultrasonic_plugin">
+        <ros>
+          <remapping>~/out:=ultrasonic</remapping>
+        </ros>
+        <output_type>sensor_msgs/Range</output_type>
+        <radiation_type>ultrasound</radiation_type>
+        <frame_name>ultrasonic_link</frame_name>
+      </plugin>
+    </sensor>
+  </gazebo>
+  <!-- 카메라 (LotCAD 다리는 아직 영상을 내지 않는다) -->
+  <gazebo reference="camera_link">
+    <sensor name="camera" type="camera">
+      <update_rate>30</update_rate>
+      <topic>camera/image_raw</topic>
+      <camera>
+        <horizontal_fov>1.085</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+        </image>
+        <clip>
+          <near>0.02</near>
+          <far>10</far>
+        </clip>
+      </camera>
+    </sensor>
+  </gazebo>
+</robot>

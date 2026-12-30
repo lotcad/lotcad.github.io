@@ -1,0 +1,5 @@
+Franka Panda
+Copyright: 2023 Franka Robotics GmbH
+License: Apache-2.0 (see LICENSE)
+Source: https://github.com/moveit/moveit_resources (from frankaemika/franka_ros)
+Changed: mesh paths in the URDF were changed to relative paths. Meshes are unmodified.

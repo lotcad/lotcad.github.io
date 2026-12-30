@@ -1,0 +1,5 @@
+ROBOTIS OP3
+Copyright: ROBOTIS CO., LTD.
+License: Apache-2.0 (see LICENSE)
+Source: https://github.com/ROBOTIS-GIT/ROBOTIS-OP3-Common
+Changed: mesh paths in the URDF were changed to relative paths. Meshes are unmodified.

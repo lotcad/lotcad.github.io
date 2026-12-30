@@ -1,0 +1,5 @@
+PiCar-B (LotCAD model)
+Made by the LotCAD project from measurements of a real Adeept PiCar-B. Not an official Adeept model.
+Copyright: (c) 2026 LotCAD
+License: MIT (see LICENSE)
+Source: https://github.com/lotcad/lotcad_ROS (urdf/picar_b.urdf.xacro)

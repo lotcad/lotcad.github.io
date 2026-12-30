@@ -1,0 +1,5 @@
+TALOS
+Copyright: PAL Robotics S.L.
+License: Apache-2.0 (see LICENSE)
+Source: https://github.com/pal-robotics/talos_robot (Gepetto example-robot-data)
+Changed: mesh paths in the URDF were changed to relative paths. Meshes are unmodified.

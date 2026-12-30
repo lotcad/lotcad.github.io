@@ -1,0 +1,5 @@
+Hiwonder AiNex
+Copyright: (c) 2026 Hiwonder
+License: MIT (see LICENSE)
+Source: https://github.com/Hiwonder/ainex
+Changed: mesh paths in the URDF were changed to relative paths. Meshes are unmodified.

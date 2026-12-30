@@ -1,0 +1,5 @@
+Unitree H2
+Copyright: (c) 2016-2022 HangZhou YuShu Technology Co., Ltd. (Unitree Robotics)
+License: BSD-3-Clause (see LICENSE)
+Source: https://github.com/unitreerobotics/unitree_ros
+Changed: mesh paths in the URDF were changed to relative paths. Meshes are unmodified.
